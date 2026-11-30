@@ -383,21 +383,45 @@ def create_preservation(page):
     page1.get_by_role("button", name="创建保全申请").click()
     time.sleep(2)
     
-    # 选择申请法院
+    # 选择申请法院（带验证重试：下拉选项异步加载，先等选项渲染再点击）
     court = CASE_DATA.get("court_name", "")
     print(f"选择申请法院: {court}...")
-    try:
-        court_input = page1.get_by_placeholder("选择申请法院")
-        court_input.click()
-        court_input.fill(court[:2])
-    except:
-        page1.evaluate("() => { const inputs = document.querySelectorAll('input'); for(let input of inputs) { if(input.placeholder && input.placeholder.includes('法院')) { input.click(); return; } } }")
-    time.sleep(1)
-    try:
-        page1.get_by_text(court, exact=True).click()
-    except:
-        page1.evaluate(f"() => {{ const items = document.querySelectorAll('li, div'); for(let item of items) {{ if(item.textContent.includes('{court}')) {{ item.click(); return; }} }} }}")
-    time.sleep(0.5)
+    court_selected = False
+    for attempt in range(3):
+        if attempt > 0:
+            # 重试前重置：收起可能展开的下拉，清空输入重新触发搜索
+            page1.keyboard.press('Escape')
+            time.sleep(0.5)
+        try:
+            court_input = page1.get_by_placeholder("选择申请法院")
+            court_input.click()
+            time.sleep(0.5)
+            court_input.fill('')
+            court_input.fill(court[:2])
+        except Exception:
+            page1.evaluate("() => { const inputs = document.querySelectorAll('input'); for(let input of inputs) { if(input.placeholder && input.placeholder.includes('法院')) { input.click(); return; } } }")
+        # 轮询等待下拉选项渲染（最多12秒）
+        try:
+            page1.wait_for_function(
+                "(court) => [...document.querySelectorAll('body *')].some(e => e.children.length === 0 && e.offsetParent && e.textContent.trim() === court)",
+                arg=court, timeout=12000)
+        except Exception:
+            print(f"  等待下拉选项超时（第 {attempt + 1} 次）")
+        try:
+            page1.get_by_text(court, exact=True).first.click(timeout=3000)
+        except Exception:
+            page1.evaluate(f"() => {{ const els = [...document.querySelectorAll('li, div, span')].filter(e => e.offsetParent && e.children.length === 0 && e.textContent.trim() === '{court}'); if(els.length) {{ els[0].click(); return 'ok'; }} return 'miss'; }}")
+        time.sleep(0.8)
+        # 验证：选中后输入框应显示完整法院名
+        cur_val = page1.evaluate("() => { const i = document.querySelector('input[placeholder=\"选择申请法院\"]') || [...document.querySelectorAll('input')].find(x => x.placeholder && x.placeholder.includes('法院')); return i ? i.value : ''; }")
+        if court in cur_val or court[:4] in cur_val:
+            court_selected = True
+            print(f"  法院选择成功: {cur_val}")
+            break
+        print(f"  法院选择未生效（当前值: {cur_val}），重试第 {attempt + 1} 次...")
+        time.sleep(1)
+    if not court_selected:
+        raise RuntimeError(f"申请法院选择失败: {court}，下拉选项未正确选中")
     
     # 输入保全金额
     print("输入保全金额...")
@@ -422,8 +446,17 @@ def create_preservation(page):
     except:
         # 备用：使用JavaScript点击
         page1.evaluate("() => { const btns = document.querySelectorAll('button'); for(let btn of btns) { if(btn.textContent.includes('创建保全')) { btn.click(); return; } } }")
-    time.sleep(8)
-    
+    time.sleep(3)
+
+    # 验证创建结果：创建成功后会进入向导页（创建保全按钮消失），否则视为失败
+    created = False
+    for _ in range(12):
+        still_on_form = page1.evaluate("() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.includes('创建保全') && !x.textContent.includes('申请') && x.offsetParent); return !!b; }")
+        if not still_on_form:
+            created = True
+            break
+        time.sleep(1)
+
     # 截图确认页面状态
     try:
         shot = BASE_DIR / 'screenshots' / f'preserve_create_{datetime.now():%Y%m%d_%H%M%S}.png'
@@ -432,7 +465,9 @@ def create_preservation(page):
         print(f"  截图保存: {shot.name}")
     except:
         print("  截图失败")
-    
+
+    if not created:
+        raise RuntimeError("创建保全失败：页面仍停留在创建表单（必填项未完成或按钮被禁用）")
     print("保全申请创建成功!")
     return page1
 
@@ -1577,18 +1612,18 @@ def add_property(page1):
     
     # 车辆类型特殊字段
     if property_type in ('车辆', '汽车', '交通运输工具'):
-        # 车辆品牌型号
+        # 车辆品牌（网站 label 为「车辆品牌」）
         vehicle_brand = CASE_DATA.get('vehicle_brand_model', '')
         if vehicle_brand:
-            print(f"输入车辆品牌型号: {vehicle_brand}...")
+            print(f"输入车辆品牌: {vehicle_brand}...")
             try:
-                input_field = page1.locator(".el-form-item").filter(has_text="车辆品牌型号").locator(".el-input__inner")
+                input_field = page1.locator(".el-form-item").filter(has_text="车辆品牌").locator(".el-input__inner")
                 input_field.click()
                 input_field.fill(vehicle_brand)
                 print("  成功")
             except Exception as e:
                 print(f"  失败: {e}")
-                page1.evaluate(f"() => {{ const items = document.querySelectorAll('.el-form-item'); for(let item of items) {{ if(item.textContent.includes('车辆品牌型号')) {{ const input = item.querySelector('.el-input__inner'); if(input) {{ input.focus(); input.value = '{vehicle_brand}'; input.dispatchEvent(new Event('input', {{bubbles:true}})); input.blur(); }} }} }} }}")
+                page1.evaluate(f"() => {{ const items = document.querySelectorAll('.el-form-item'); for(let item of items) {{ if(item.textContent.includes('车辆品牌')) {{ const input = item.querySelector('.el-input__inner'); if(input) {{ input.focus(); input.value = '{vehicle_brand}'; input.dispatchEvent(new Event('input', {{bubbles:true}})); input.blur(); }} }} }} }}")
             time.sleep(0.5)
         
         # 车牌号
@@ -1634,29 +1669,8 @@ def add_property(page1):
                 print(f"  失败: {e}")
             time.sleep(0.5)
         
-        # 车辆具体位置
-        vehicle_location = CASE_DATA.get('property_location', '') or CASE_DATA.get('vehicle_location', '')
-        if vehicle_location:
-            print(f"输入车辆具体位置: {vehicle_location}...")
-            try:
-                # 方法1：使用placeholder查找
-                input_field = page1.get_by_placeholder("请输入车辆具体位置")
-                input_field.click()
-                input_field.fill(vehicle_location)
-                print("  成功")
-            except:
-                try:
-                    # 方法2：使用label查找
-                    input_field = page1.locator(".el-form-item").filter(has_text="车辆具体位置").locator("input[type='text']").last
-                    input_field.click()
-                    input_field.fill(vehicle_location)
-                    print("  成功(方法2)")
-                except Exception as e:
-                    print(f"  失败: {e}")
-                    # 方法3：JS注入
-                    page1.evaluate(f"() => {{ const items = document.querySelectorAll('.el-form-item'); for(let item of items) {{ if(item.textContent.includes('车辆具体位置')) {{ const inputs = item.querySelectorAll('input'); for(let input of inputs) {{ if(input.type === 'text') {{ input.focus(); input.value = '{vehicle_location}'; input.dispatchEvent(new Event('input', {{bubbles:true}})); input.blur(); return; }} }} }} }} }}")
-            time.sleep(0.5)
-    
+        # 注：网站「交通运输工具」表单无车辆具体位置字段（2026-11-30 探测确认），不再尝试填写
+
     # 基金
     if property_type == '基金':
         _prop_select(page1, '发行单位注册地', CASE_DATA.get('stock_reg_location', ''))
