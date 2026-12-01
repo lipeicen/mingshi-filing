@@ -40,3 +40,6 @@ preservation/
 _debug_popup.png
 _inspect_*.py
 _migrate_preserve.py
+_pushtest/
+对接脚本/*.log
+对接脚本/*_state.json

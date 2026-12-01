@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { api, type SyncRun, type SyncStatus } from '@/lib/api';
+import { api, type SyncRun, type SyncPushLog, type SyncStatus } from '@/lib/api';
 
 function fmtSize(bytes: number) {
   if (bytes >= 2 ** 30) return `${(bytes / 2 ** 30).toFixed(2)} GB`;
@@ -17,6 +17,7 @@ function fmtSize(bytes: number) {
 export default function Sync() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [runs, setRuns] = useState<SyncRun[]>([]);
+  const [pushLogs, setPushLogs] = useState<SyncPushLog[]>([]);
   const [pct, setPct] = useState<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -25,6 +26,7 @@ export default function Sync() {
   const load = useCallback(() => {
     api.syncStatus().then(setStatus).catch(() => { /* 忽略 */ });
     api.syncRuns().then((r) => setRuns(r.items)).catch(() => { /* 忽略 */ });
+    api.syncPushLogs().then((r) => setPushLogs(r.items)).catch(() => { /* 忽略 */ });
   }, []);
 
   useEffect(() => {
@@ -161,21 +163,72 @@ export default function Sync() {
       </Card>
 
       <Card>
-        <CardHeader><CardTitle className="text-base">接口对接说明（对方服务器自动推送）</CardTitle></CardHeader>
-        <CardContent className="space-y-2 text-sm text-muted-foreground">
-          <p>对方可按以下方式定时把备份推送到本系统（以 curl 为例，任何语言均可实现）：</p>
-          <pre className="overflow-auto rounded-md bg-muted p-3 text-xs leading-relaxed">
-{`# 1. 登录获取令牌（管理员账号）
-TOKEN=$(curl -s -X POST http://<本机IP>:8100/api/auth/login \\
-  -H "Content-Type: application/json" \\
-  -d '{"username":"<管理员账号>","password":"<密码>"}' | python -c "import sys,json;print(json.load(sys.stdin)['token'])")
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
+          <CardTitle className="text-base">接口推送记录（实时同步）</CardTitle>
+          <Button variant="outline" size="sm" onClick={load}>
+            <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> 刷新
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-14">ID</TableHead>
+                <TableHead>来源</TableHead>
+                <TableHead>接收时间</TableHead>
+                <TableHead className="text-right">推送案件</TableHead>
+                <TableHead className="text-right">新增</TableHead>
+                <TableHead className="text-right">更新</TableHead>
+                <TableHead className="text-right">材料元数据</TableHead>
+                <TableHead>状态</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pushLogs.length === 0 && (
+                <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">暂无接口推送记录</TableCell></TableRow>
+              )}
+              {pushLogs.map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell>{r.id}</TableCell>
+                  <TableCell>{r.source}</TableCell>
+                  <TableCell className="whitespace-nowrap">{r.received_at}</TableCell>
+                  <TableCell className="text-right">{r.cases_in}</TableCell>
+                  <TableCell className="text-right">{r.cases_inserted}</TableCell>
+                  <TableCell className="text-right">{r.cases_updated}</TableCell>
+                  <TableCell className="text-right">{r.materials_new}</TableCell>
+                  <TableCell>
+                    {r.status === 'ok' && <Badge className="bg-[hsl(140,60%,38%)]">成功</Badge>}
+                    {r.status === 'running' && <Badge variant="secondary">处理中</Badge>}
+                    {r.status === 'fail' && <Badge variant="destructive" title={r.message ?? ''}>失败</Badge>}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
 
-# 2. 上传当天备份（文件较大时请确保网络稳定，接口不限大小）
-curl -X POST http://<本机IP>:8100/api/sync/upload \\
-  -H "Authorization: Bearer $TOKEN" \\
-  -F "file=@D:\\backup\\HeQuan_backup_xxx.bak"`}
+      <Card>
+        <CardHeader><CardTitle className="text-base">接口对接说明（对方系统实时推送）</CardTitle></CardHeader>
+        <CardContent className="space-y-2 text-sm text-muted-foreground">
+          <p>对方服务器运行推送脚本 <code>hequan_push.ps1</code>（见交付目录 <code>对接脚本/</code>），读取其 SQL Server 案件表，
+            按接口约定完成字段映射后推送到本系统，每 10 分钟一次即为准实时。接口如下：</p>
+          <pre className="overflow-auto rounded-md bg-muted p-3 text-xs leading-relaxed">
+{`# 1. 登录获取令牌
+POST /api/auth/login        {"username":"...","password":"..."} → token
+
+# 2. 推送案件（批量 JSON，按 case_no 幂等 upsert，含材料元数据）
+POST /api/sync/push/cases   Authorization: Bearer <token>
+  {"source":"合权系统","cases":[{"case_no":"...","case_name":"...","applicant_name":"...",
+    "respondent_name":"...","case_reason":"...","court_name":"...","claim_amount":0,
+    "facts":"...","apply_date":"YYYY-MM-DD","materials":[{"title":"起诉状","file_name":"x.pdf",
+    "file_path":"对方相对路径","file_type":"pdf","file_size":12345}]}]}
+
+# 3. 推送材料文件本体（multipart，关联案号，重复传覆盖）
+POST /api/sync/push/files   Authorization: Bearer <token>
+  form-data: file=<文件>  case_no=...  title=...  source_path=...`}
           </pre>
-          <p>上传成功后服务端自动完成解压、还原与增量同步；同一案件编号重复同步只会更新，不会产生重复案件。</p>
+          <p>同一案件编号重复推送只会更新，不会产生重复案件；材料文件保存到 <code>documents/uploads/synced/&lt;案号&gt;/</code> 并自动关联案件。</p>
         </CardContent>
       </Card>
     </div>

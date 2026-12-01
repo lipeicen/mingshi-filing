@@ -360,6 +360,7 @@ export const api = {
     }),
   syncStatus: () => req<SyncStatus>('/sync/status'),
   syncRuns: () => req<{ items: SyncRun[] }>('/sync/runs'),
+  syncPushLogs: () => req<{ items: SyncPushLog[] }>('/sync/push/logs'),
 };
 
 export interface SyncStatus {
@@ -379,6 +380,19 @@ export interface SyncRun {
   cases_new: number;
   cases_updated: number;
   files_new: number;
+  status: string;
+  message: string | null;
+}
+
+export interface SyncPushLog {
+  id: number;
+  source: string;
+  received_at: string | null;
+  cases_in: number;
+  cases_inserted: number;
+  cases_updated: number;
+  materials_in: number;
+  materials_new: number;
   status: string;
   message: string | null;
 }

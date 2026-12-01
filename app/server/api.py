@@ -1860,6 +1860,189 @@ def sync_runs_list(admin: dict = Depends(current_admin)):
         conn.close()
 
 
+# ---------------- 合权系统实时数据推送接口（记录级） ----------------
+# 对方服务器运行 hequan_push.ps1：读 SQL Server → 字段映射 → 调用以下接口
+#   POST /api/sync/push/cases   批量推送案件+材料元数据（按 case_no 幂等 upsert）
+#   POST /api/sync/push/files   推送材料文件本体（保存到 documents/uploads/synced/<案号>/）
+#   GET  /api/sync/push/logs    推送记录（后台「数据同步」页展示）
+SYNC_PUSH_LOG_SQL = '''CREATE TABLE IF NOT EXISTS sync_push_log (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    source VARCHAR(50), received_at DATETIME,
+    cases_in INT DEFAULT 0, cases_inserted INT DEFAULT 0, cases_updated INT DEFAULT 0,
+    materials_in INT DEFAULT 0, materials_new INT DEFAULT 0,
+    status VARCHAR(20), message TEXT)'''
+
+SYNCED_FILES_DIR = TOOL_DIR / 'documents' / 'uploads' / 'synced'
+SYNC_FILE_DENY = {'.exe', '.bat', '.cmd', '.ps1', '.sh', '.com', '.msi', '.dll'}
+
+
+def _party_type(name: str) -> str:
+    hints = ('公司', '厂', '银行', '政府', '委员会', '集团', '合作社', '中心', '院', '所', '社')
+    return '法人' if name and any(h in name for h in hints) else '自然人'
+
+
+class SyncPushCase(BaseModel):
+    case_no: str                                    # 必填，幂等键（对方案件编号）
+    source_case_id: int | None = None               # 对方内部 ID（排查用）
+    case_name: str = ''
+    case_reason: str = ''
+    court_name: str = ''
+    applicant_name: str = ''
+    applicant_type: str = ''                        # 法人/自然人，空则按名称推断
+    applicant_cert_no: str = ''
+    respondent_name: str = ''
+    respondent_type: str = ''
+    respondent_cert_no: str = ''
+    claim_amount: float | None = None
+    facts: str = ''
+    apply_date: str = ''                            # YYYY-MM-DD
+    materials: object = None                        # 材料元数据列表；容忍 {}（PS5.1 空数组序列化怪癖）
+
+
+class SyncPushBody(BaseModel):
+    source: str = '合权系统'
+    cases: list[SyncPushCase]
+
+
+@app.post('/api/sync/push/cases')
+def sync_push_cases(body: SyncPushBody, admin: dict = Depends(current_admin)):
+    """接收对方系统推送的案件数据（记录级实时同步），按 case_no 幂等 upsert"""
+    inserted = updated = mat_new = 0
+    def _mats(c):
+        return c.materials if isinstance(c.materials, list) else []
+    mat_in = sum(len(_mats(c)) for c in body.cases)
+    conn = db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(SYNC_PUSH_LOG_SQL)
+            cur.execute("INSERT INTO sync_push_log (source, received_at, cases_in, materials_in, status) "
+                        "VALUES (%s,%s,%s,%s,'running')",
+                        (body.source[:50], datetime.now(), len(body.cases), mat_in))
+            log_id = cur.lastrowid
+            cur.execute('SELECT id, case_no FROM cases')
+            id_of_no = {r['case_no']: r['id'] for r in cur.fetchall()}
+            for c in body.cases:
+                case_no = (c.case_no or '').strip()
+                if not case_no:
+                    continue
+                row = {
+                    'case_name': (c.case_name or case_no)[:100],
+                    'case_reason': c.case_reason[:200],
+                    'court_name': c.court_name[:100],
+                    'applicant_name': c.applicant_name[:50],
+                    'applicant_type': c.applicant_type or _party_type(c.applicant_name),
+                    'applicant_cert_no': c.applicant_cert_no[:50],
+                    'respondent_name': c.respondent_name[:50],
+                    'respondent_type': c.respondent_type or _party_type(c.respondent_name),
+                    'respondent_cert_no': c.respondent_cert_no[:50],
+                    'claim_amount': c.claim_amount,
+                    'facts': c.facts[:4000],
+                    'apply_date': (c.apply_date or '')[:10] or None,
+                    'case_source': body.source[:50],
+                }
+                if case_no in id_of_no:
+                    cid = id_of_no[case_no]
+                    sets = ','.join(f'{k}=%s' for k in row)
+                    cur.execute(f'UPDATE cases SET {sets} WHERE id=%s', [*row.values(), cid])
+                    updated += 1
+                else:
+                    row.update({'case_no': case_no[:50], 'created_by': 'api_push', 'status': 0})
+                    cur.execute(f"INSERT INTO cases ({','.join(row)}) VALUES ({','.join(['%s'] * len(row))})",
+                                list(row.values()))
+                    cid = cur.lastrowid
+                    id_of_no[case_no] = cid
+                    inserted += 1
+                # 材料元数据登记（文件本体经 /api/sync/push/files 到位后 upload_status=1）
+                mats = _mats(c)
+                if mats:
+                    cur.execute('SELECT file_name FROM case_files WHERE case_id=%s', (cid,))
+                    existing = {r['file_name'] for r in cur.fetchall()}
+                    for m in mats:
+                        fname = (m.get('file_name') or os.path.basename(
+                            str(m.get('file_path') or '').replace('\\', '/')) or '')[:100]
+                        if not fname or fname in existing:
+                            continue
+                        cur.execute('INSERT INTO case_files (case_id, file_category, file_name, file_path, upload_status) '
+                                    'VALUES (%s,%s,%s,%s,0)',
+                                    (cid, (m.get('title') or '其他')[:30], fname,
+                                     f"hequan:{m.get('file_path', '')}"[:255]))
+                        existing.add(fname)
+                        mat_new += 1
+            cur.execute("UPDATE sync_push_log SET cases_inserted=%s, cases_updated=%s, materials_new=%s, status='ok' "
+                        "WHERE id=%s", (inserted, updated, mat_new, log_id))
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        with db() as c2, c2.cursor() as cur2:
+            cur2.execute(SYNC_PUSH_LOG_SQL)
+            cur2.execute("INSERT INTO sync_push_log (source, received_at, cases_in, materials_in, status, message) "
+                         "VALUES (%s,%s,%s,%s,'fail',%s)",
+                         (body.source[:50], datetime.now(), len(body.cases), mat_in, str(e)[:2000]))
+            c2.commit()
+        raise HTTPException(500, f'入库失败: {e}')
+    finally:
+        conn.close()
+    return {'ok': True, 'inserted': inserted, 'updated': updated, 'materials_new': mat_new}
+
+
+@app.post('/api/sync/push/files')
+async def sync_push_file(file: UploadFile = File(...), case_no: str = Form(...),
+                         title: str = Form(''), source_path: str = Form(''),
+                         admin: dict = Depends(current_admin)):
+    """接收单个材料文件本体并关联到案件（案号幂等，重复传覆盖）"""
+    case_no = (case_no or '').strip()
+    if not case_no:
+        raise HTTPException(400, 'case_no 不能为空')
+    raw_name = fix_filename(file.filename or 'file').replace('\\', '/').rsplit('/', 1)[-1]
+    name = re.sub(r'[^\w.\-一-鿿]', '_', raw_name)[:100]
+    ext = os.path.splitext(name)[1].lower()
+    if ext in SYNC_FILE_DENY:
+        raise HTTPException(400, f'不允许的文件类型 {ext}')
+    safe_no = re.sub(r'[^\w.\-一-鿿（）()]', '_', case_no)[:50]
+    dest_dir = SYNCED_FILES_DIR / safe_no
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / name
+    with open(target, 'wb') as out:
+        while True:
+            chunk = await file.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    rel_path = f'documents/uploads/synced/{safe_no}/{name}'
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('SELECT id FROM cases WHERE case_no=%s', (case_no,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(404, f'案件 {case_no} 不存在，请先推送案件数据')
+        cid = row['id']
+        cur.execute('SELECT id FROM case_files WHERE case_id=%s AND file_name=%s', (cid, name))
+        frow = cur.fetchone()
+        if frow:
+            cur.execute('UPDATE case_files SET file_path=%s, upload_status=1, file_category=%s WHERE id=%s',
+                        (rel_path, (title or '其他')[:30], frow['id']))
+        else:
+            cur.execute('INSERT INTO case_files (case_id, file_category, file_name, file_path, upload_status) '
+                        'VALUES (%s,%s,%s,%s,1)', (cid, (title or '其他')[:30], name, rel_path))
+        conn.commit()
+    return {'ok': True, 'case_no': case_no, 'file': name, 'path': rel_path, 'size': target.stat().st_size}
+
+
+@app.get('/api/sync/push/logs')
+def sync_push_logs(admin: dict = Depends(current_admin)):
+    try:
+        with db() as conn, conn.cursor() as cur:
+            cur.execute('''SELECT id, source, received_at, cases_in, cases_inserted, cases_updated,
+                                  materials_in, materials_new, status, message
+                           FROM sync_push_log ORDER BY id DESC LIMIT 50''')
+            rows = cur.fetchall()
+        for r in rows:
+            if r.get('received_at'):
+                r['received_at'] = r['received_at'].strftime('%Y-%m-%d %H:%M:%S')
+        return {'items': rows}
+    except pymysql.err.ProgrammingError:
+        return {'items': []}
+
+
 # ---------------- 生产模式：托管前端构建产物 ----------------
 if DIST_DIR.exists():
     app.mount('/assets', StaticFiles(directory=DIST_DIR / 'assets'), name='assets')
