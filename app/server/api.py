@@ -1890,9 +1890,15 @@ class SyncPushCase(BaseModel):
     applicant_name: str = ''
     applicant_type: str = ''                        # 法人/自然人，空则按名称推断
     applicant_cert_no: str = ''
+    applicant_phone: str = ''
+    applicant_address: str = ''
+    applicant_email: str = ''
     respondent_name: str = ''
     respondent_type: str = ''
     respondent_cert_no: str = ''
+    respondent_phone: str = ''
+    respondent_address: str = ''
+    respondent_email: str = ''
     claim_amount: float | None = None
     facts: str = ''
     apply_date: str = ''                            # YYYY-MM-DD
@@ -1932,9 +1938,15 @@ def sync_push_cases(body: SyncPushBody, admin: dict = Depends(current_admin)):
                     'applicant_name': c.applicant_name[:50],
                     'applicant_type': c.applicant_type or _party_type(c.applicant_name),
                     'applicant_cert_no': c.applicant_cert_no[:50],
+                    'applicant_phone': c.applicant_phone[:50],
+                    'applicant_address': c.applicant_address[:200],
+                    'applicant_email': c.applicant_email[:100],
                     'respondent_name': c.respondent_name[:50],
                     'respondent_type': c.respondent_type or _party_type(c.respondent_name),
                     'respondent_cert_no': c.respondent_cert_no[:50],
+                    'respondent_phone': c.respondent_phone[:50],
+                    'respondent_address': c.respondent_address[:200],
+                    'respondent_email': c.respondent_email[:100],
                     'claim_amount': c.claim_amount,
                     'facts': c.facts[:4000],
                     'apply_date': (c.apply_date or '')[:10] or None,

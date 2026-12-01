@@ -41,6 +41,13 @@ $CaseTimeCol = 'AddTime'                  # 案件创建时间列（增量水位
 $PartyJoinCol = 'CaseId'                  # 当事人表关联案件主表的列
 $FileCaseCol  = 'CaseId'                  # 材料表关联案件主表的列
 
+# 当事人详情表（地址/电话/邮箱/证件号的来源，立案必填信息）
+$PartyInfoTable  = 'CustomDes'            # 申请人详情表
+$PartyInfoDTable = 'CustomDes_D'          # 被申请人详情表
+$PartyInfoCustCol  = 'CustId'             # 当事人表中指向申请人详情的列
+$PartyInfoDCustCol = 'DCustId'            # 当事人表中指向被申请人详情表的列
+$PartyInfoIdCol = 'ID'                    # 详情表主键
+
 # 案件字段映射：立案后台字段 = '对方列名（l.=案件主表 c.=当事人表）'
 $FieldMap = [ordered]@{
     case_no             = 'l.CaseIdTxt'   # 案件编号（幂等键，必须有值）
@@ -50,9 +57,15 @@ $FieldMap = [ordered]@{
     apply_date          = 'l.BegTime'     # 申请/收案日期
     facts               = 'l.Des'         # 事实描述（text 类型也可以，自动清洗）
     applicant_name      = 'c.CustName'    # 申请人/委托人名称
-    applicant_cert_no   = 'c.CustNums'    # 申请人证件号
+    applicant_cert_no   = "COALESCE(NULLIF(c.CustNums,''), d2.UNums)"   # 申请人证件号（主表空则取详情表）
+    applicant_phone     = "COALESCE(NULLIF(d2.Mobile,''), d2.Phone)"    # 申请人电话（手机优先）
+    applicant_address   = 'd2.Address'    # 申请人地址
+    applicant_email     = 'd2.Email'      # 申请人邮箱
     respondent_name     = 'c.DCustName'   # 被申请人/对方名称
-    respondent_cert_no  = 'c.DCustNums'   # 被申请人证件号
+    respondent_cert_no  = "COALESCE(NULLIF(c.DCustNums,''), d3.UNums)"  # 被申请人证件号
+    respondent_phone    = "COALESCE(NULLIF(d3.Mobile,''), d3.Phone)"    # 被申请人电话
+    respondent_address  = 'd3.Address'    # 被申请人地址
+    respondent_email    = 'd3.Email'      # 被申请人邮箱
 }
 
 # 材料字段映射：材料字段 = '对方列名'
@@ -179,6 +192,8 @@ function Build-CaseSql($after) {
     $afterStr = $after.ToString("yyyy-MM-dd HH:mm:ss")
     return ("SELECT $($selects -join ', ') FROM $CaseTable l " +
             "LEFT JOIN $PartyTable c ON c.$PartyJoinCol = l.$CaseIdCol " +
+            "LEFT JOIN $PartyInfoTable d2 ON CAST(c.$PartyInfoCustCol AS VARCHAR(50)) = CAST(d2.$PartyInfoIdCol AS VARCHAR(50)) " +
+            "LEFT JOIN $PartyInfoDTable d3 ON CAST(c.$PartyInfoDCustCol AS VARCHAR(50)) = CAST(d3.$PartyInfoIdCol AS VARCHAR(50)) " +
             "WHERE $CaseFilter AND l.$CaseTimeCol > '$afterStr' ORDER BY l.$CaseTimeCol")
 }
 
@@ -276,8 +291,14 @@ try {
                 court_name = "$($r.court_name)".Trim()
                 applicant_name = $cust
                 applicant_cert_no = "$($r.applicant_cert_no)".Trim()
+                applicant_phone = "$($r.applicant_phone)".Trim()
+                applicant_address = "$($r.applicant_address)".Trim()
+                applicant_email = "$($r.applicant_email)".Trim()
                 respondent_name = $dcust
                 respondent_cert_no = "$($r.respondent_cert_no)".Trim()
+                respondent_phone = "$($r.respondent_phone)".Trim()
+                respondent_address = "$($r.respondent_address)".Trim()
+                respondent_email = "$($r.respondent_email)".Trim()
                 claim_amount = (To-Num $r.claim_amount)
                 facts = "$($r.facts)"
                 apply_date = (To-DateStr $r.apply_date)
