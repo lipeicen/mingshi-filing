@@ -1876,6 +1876,26 @@ SYNCED_FILES_DIR = TOOL_DIR / 'documents' / 'uploads' / 'synced'
 SYNC_FILE_DENY = {'.exe', '.bat', '.cmd', '.ps1', '.sh', '.com', '.msi', '.dll'}
 
 
+def normalize_file_category(title: str, file_name: str = '') -> str:
+    """对方系统的材料名称 → 本系统六类材料分类（立案流程按分类上传到法院对应入口）"""
+    t = (title or '').strip()
+    if t in DOC_CATEGORIES:
+        return t
+    if '起诉状' in t:
+        return '起诉状'
+    if '委托书' in t:
+        return '委托书'
+    if '送达' in t:
+        return '送达地址确认书'
+    if any(k in t for k in ('身份证', '身份', '营业执照', '主体资格', '户口')):
+        return '身份证明'
+    if '证据' in t:
+        return '证据'
+    if t:   # 有标题但不在规则内（所函/材料清单/传票/质证意见等）
+        return '其他'
+    return doc_type_of(file_name) if file_name else '其他'
+
+
 def _party_type(name: str) -> str:
     hints = ('公司', '厂', '银行', '政府', '委员会', '集团', '合作社', '中心', '院', '所', '社')
     return '法人' if name and any(h in name for h in hints) else '自然人'
@@ -1976,7 +1996,7 @@ def sync_push_cases(body: SyncPushBody, admin: dict = Depends(current_admin)):
                             continue
                         cur.execute('INSERT INTO case_files (case_id, file_category, file_name, file_path, upload_status) '
                                     'VALUES (%s,%s,%s,%s,0)',
-                                    (cid, (m.get('title') or '其他')[:30], fname,
+                                    (cid, normalize_file_category(m.get('title'), fname), fname,
                                      f"hequan:{m.get('file_path', '')}"[:255]))
                         existing.add(fname)
                         mat_new += 1
@@ -2031,10 +2051,10 @@ async def sync_push_file(file: UploadFile = File(...), case_no: str = Form(...),
         frow = cur.fetchone()
         if frow:
             cur.execute('UPDATE case_files SET file_path=%s, upload_status=1, file_category=%s WHERE id=%s',
-                        (rel_path, (title or '其他')[:30], frow['id']))
+                        (rel_path, normalize_file_category(title, name), frow['id']))
         else:
             cur.execute('INSERT INTO case_files (case_id, file_category, file_name, file_path, upload_status) '
-                        'VALUES (%s,%s,%s,%s,1)', (cid, (title or '其他')[:30], name, rel_path))
+                        'VALUES (%s,%s,%s,%s,1)', (cid, normalize_file_category(title, name), name, rel_path))
         conn.commit()
     return {'ok': True, 'case_no': case_no, 'file': name, 'path': rel_path, 'size': target.stat().st_size}
 
