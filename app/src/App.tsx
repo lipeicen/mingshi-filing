@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { LayoutDashboard, Files, UploadCloud, PlayCircle, Scale, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
+import { LayoutDashboard, Files, UploadCloud, PlayCircle, Scale, KeyRound, LogOut, ShieldCheck, DatabaseZap } from 'lucide-react';
 import { Toaster } from '@/components/ui/sonner';
 import { api, type AdminInfo } from '@/lib/api';
 import Dashboard from './pages/Dashboard';
@@ -10,6 +10,7 @@ import Runs from './pages/Runs';
 import Login from './pages/Login';
 import Accounts from './pages/Accounts';
 import Preserve from './pages/Preserve';
+import Sync from './pages/Sync';
 
 const NAV = [
   { to: '/', label: '概览', icon: LayoutDashboard, end: true },
@@ -17,6 +18,7 @@ const NAV = [
   { to: '/preserve', label: '保全案件', icon: ShieldCheck },
   { to: '/upload', label: '数据上传', icon: UploadCloud },
   { to: '/runs', label: '立案运行', icon: PlayCircle },
+  { to: '/sync', label: '数据同步', icon: DatabaseZap },
   { to: '/accounts', label: '账号管理', icon: KeyRound },
 ];
 
@@ -93,6 +95,7 @@ function Shell() {
           <Route path="/preserve" element={<Preserve />} />
           <Route path="/upload" element={<Upload />} />
           <Route path="/runs" element={<Runs />} />
+          <Route path="/sync" element={<Sync />} />
           <Route path="/accounts" element={<Accounts />} />
         </Routes>
       </main>

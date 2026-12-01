@@ -28,3 +28,15 @@ __pycache__/
 .DS_Store
 Thumbs.db
 app/server/runs.json
+
+# ===== 合权系统同步（大文件/本地库） =====
+sync_incoming/
+sqldb/
+extracted_sqldump/
+DataList.rar
+backups/
+preservation/
+法院保全系统-v1.0.zip
+_debug_popup.png
+_inspect_*.py
+_migrate_preserve.py

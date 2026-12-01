@@ -1745,6 +1745,121 @@ def start_preserve_run(body: RunRequest, admin: dict = Depends(current_admin)):
     return {'ok': True, 'run_id': run_id, 'case_nos': case_nos}
 
 
+# ---------------- 合权系统备份同步（上传接口方式） ----------------
+# 对方服务器/人工将 SQL Server 备份(.bak)或备份压缩包(.rar/.zip) POST 到
+# /api/sync/upload，服务端自动: 保存 → (解压) → 还原 LocalDB → 幂等增量同步到 MySQL。
+SYNC_DIR = WORKSPACE / 'sync_incoming'
+SYNC_DIR.mkdir(parents=True, exist_ok=True)
+SYNC_SCRIPT = WORKSPACE / 'sync' / 'hequan_sync.py'
+UNRAR_EXE = Path(r'C:/Program Files/WinRAR/UnRAR.exe')
+sync_lock = threading.Lock()
+sync_state = {
+    'running': False, 'current_file': None, 'started_at': None,
+    'finished_at': None, 'last_result': None, 'log': '',
+}
+
+
+def _find_main_bak(folder: Path) -> Path | None:
+    """在解压目录中找合权主库备份（排除 HeQuan_CS 附属大库）"""
+    cands = [p for p in folder.rglob('*.bak')
+             if p.stem.upper().startswith('HEQUAN') and '_CS' not in p.stem.upper()]
+    return max(cands, key=lambda p: p.stat().st_mtime) if cands else None
+
+
+def _sync_log(text: str):
+    sync_state['log'] = (sync_state['log'] + text)[-8000:]
+
+
+def _run_sync_pipeline(path: Path):
+    with sync_lock:
+        sync_state.update(running=True, current_file=path.name, log='',
+                          started_at=datetime.now().isoformat(timespec='seconds'),
+                          finished_at=None, last_result=None)
+        try:
+            bak = path
+            ext = path.suffix.lower()
+            if ext in ('.rar', '.zip'):
+                dest = path.parent / f'{path.stem}_extracted'
+                dest.mkdir(exist_ok=True)
+                _sync_log(f'[解压] {path.name} → {dest.name}/\n')
+                if ext == '.zip':
+                    import zipfile
+                    with zipfile.ZipFile(path) as z:
+                        z.extractall(dest)
+                else:
+                    if not UNRAR_EXE.exists():
+                        raise RuntimeError('未找到 WinRAR(UnRAR.exe)，请直接上传 .bak 或 .zip')
+                    r = subprocess.run([str(UNRAR_EXE), 'x', '-o+', str(path), f'{dest}\\'],
+                                       capture_output=True, timeout=14400)
+                    if r.returncode != 0:
+                        raise RuntimeError(f'解压失败: {r.stdout[:500]!r}')
+                bak = _find_main_bak(dest)
+                if not bak:
+                    raise RuntimeError('压缩包中未找到合权主库备份（HeQuan*.bak）')
+                _sync_log(f'[解压] 找到备份 {bak.name}（{bak.stat().st_size / 2**30:.2f} GB）\n')
+            _sync_log(f'[同步] 启动 {SYNC_SCRIPT.name} run ...\n')
+            r = subprocess.run([sys.executable, str(SYNC_SCRIPT), 'run', str(bak)],
+                               cwd=str(WORKSPACE), capture_output=True, timeout=14400,
+                               encoding='utf-8', errors='replace')
+            _sync_log((r.stdout or '') + (r.stderr or ''))
+            sync_state['last_result'] = 'ok' if r.returncode == 0 else 'fail'
+        except Exception as e:
+            _sync_log(f'\n[异常] {e}')
+            sync_state['last_result'] = 'fail'
+        finally:
+            sync_state['running'] = False
+            sync_state['finished_at'] = datetime.now().isoformat(timespec='seconds')
+
+
+@app.post('/api/sync/upload')
+async def sync_upload(file: UploadFile = File(...), admin: dict = Depends(current_admin)):
+    """接收合权系统备份（.bak / .rar / .zip，支持数GB大文件），后台自动还原并增量同步"""
+    raw_name = fix_filename(file.filename or 'backup.bak').replace('\\', '/').rsplit('/', 1)[-1]
+    ext = os.path.splitext(raw_name)[1].lower()
+    if ext not in ('.bak', '.rar', '.zip'):
+        raise HTTPException(400, f'仅支持 .bak / .rar / .zip 备份文件（收到 {ext or "无扩展名"}）')
+    with sync_lock:
+        if sync_state['running']:
+            raise HTTPException(409, '已有同步任务正在进行，请等待完成后再上传')
+    safe = re.sub(r'[^\w.\-一-鿿]', '_', raw_name)
+    target = SYNC_DIR / f'{datetime.now():%Y%m%d_%H%M%S}_{safe}'
+    with open(target, 'wb') as out:
+        while True:
+            chunk = await file.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    threading.Thread(target=_run_sync_pipeline, args=(target,), daemon=True).start()
+    return {'ok': True, 'file': target.name, 'size': target.stat().st_size,
+            'message': '已接收，后台正在还原并同步，请在同步记录中查看进度'}
+
+
+@app.get('/api/sync/status')
+def sync_status(admin: dict = Depends(current_admin)):
+    return dict(sync_state)
+
+
+@app.get('/api/sync/runs')
+def sync_runs_list(admin: dict = Depends(current_admin)):
+    """同步历史（hequan_sync.py 写入的 sync_runs 表）"""
+    conn = db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute('''SELECT id, source, started_at, finished_at, cases_new, cases_updated,
+                                  files_new, status, message
+                           FROM sync_runs ORDER BY id DESC LIMIT 50''')
+            rows = cur.fetchall()
+        for r in rows:
+            for k in ('started_at', 'finished_at'):
+                if r.get(k):
+                    r[k] = r[k].strftime('%Y-%m-%d %H:%M:%S')
+        return {'items': rows}
+    except pymysql.err.ProgrammingError:
+        return {'items': []}   # sync_runs 表尚未创建
+    finally:
+        conn.close()
+
+
 # ---------------- 生产模式：托管前端构建产物 ----------------
 if DIST_DIR.exists():
     app.mount('/assets', StaticFiles(directory=DIST_DIR / 'assets'), name='assets')
@@ -1761,3 +1876,4 @@ if __name__ == '__main__':
     import uvicorn
     port = int(os.environ.get('API_PORT', '8100'))
     uvicorn.run(app, host='0.0.0.0', port=port, log_level='warning')
+

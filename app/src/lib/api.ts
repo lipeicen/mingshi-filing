@@ -336,4 +336,49 @@ export const api = {
     return req<{ ok: boolean; results: { case_no: string; count: number }[]; skipped: string[]; total: number }>(
       '/preserve/files/batch', { method: 'POST', body: fd });
   },
+  // 合权系统备份同步
+  syncUpload: (file: File, onProgress?: (pct: number) => void) =>
+    new Promise<{ ok: boolean; file: string; size: number; message: string }>((resolve, reject) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE}/sync/upload`);
+      const token = localStorage.getItem('admin_token') || '';
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
+      };
+      xhr.onload = () => {
+        try {
+          const body = JSON.parse(xhr.responseText);
+          if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+          else reject(new Error(body.detail || `HTTP ${xhr.status}`));
+        } catch { reject(new Error(`HTTP ${xhr.status}`)); }
+      };
+      xhr.onerror = () => reject(new Error('网络错误，上传失败'));
+      xhr.send(fd);
+    }),
+  syncStatus: () => req<SyncStatus>('/sync/status'),
+  syncRuns: () => req<{ items: SyncRun[] }>('/sync/runs'),
 };
+
+export interface SyncStatus {
+  running: boolean;
+  current_file: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  last_result: 'ok' | 'fail' | null;
+  log: string;
+}
+
+export interface SyncRun {
+  id: number;
+  source: string;
+  started_at: string | null;
+  finished_at: string | null;
+  cases_new: number;
+  cases_updated: number;
+  files_new: number;
+  status: string;
+  message: string | null;
+}
