@@ -1,20 +1,20 @@
 ﻿# ============================================================
 # 合权案件管理系统 → 法院立案管理后台  数据实时推送脚本
 #
-# 原理：直接读本机 SQL Server 的案件表 → 按接口约定做字段映射
+# 原理：直接读本机 SQL Server 的案件表 → 按【字段映射配置】转换
 #       → 推送新增/变更的案件数据和材料文件到立案后台。
-#       按 AddTime 水位增量推送，幂等（重复推不会产生重复案件）。
+#       按时间水位增量推送，幂等（重复推不会产生重复案件）。
 #
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File hequan_push.ps1
 #       建议用 Windows 计划任务每 10 分钟跑一次（对接说明.md 有建任务命令）。
 #       首次配置时先用 -Test 自检（只验证连接并预览，不推送任何数据）：
 #       powershell -NoProfile -ExecutionPolicy Bypass -File hequan_push.ps1 -Test
 #
-# 只需修改下面【配置区】，其他不用动。
+# 只需修改下面【配置区】，包括字段映射，其他不用动。
 # ============================================================
 param([switch]$Test)
 
-# ---------------- 配置区（只需改这里） ----------------
+# ---------------- 配置区 1：连接 ----------------
 # 合权数据库连接（SqlUser/SqlPass 留空则用 Windows 集成认证）
 $SqlServer  = "localhost"                 # SQL Server 地址，如 localhost 或 192.168.x.x\实例名
 $SqlDb      = "LawService"                # 合权系统数据库名
@@ -26,11 +26,47 @@ $BaseUrl    = "http://192.168.1.100:8100" # 立案后台服务器 IP 和端口
 $AdminUser  = "admin"                     # 立案后台管理员账号
 $AdminPass  = "在这里填管理员密码"          # 立案后台管理员密码
 
-# 材料文件（FilePath 是相对于此根目录的路径，如 1231/Archives/2026/xx.pdf）
+# 材料文件（数据库里存的是相对路径，相对于此根目录，如 1231/Archives/2026/xx.pdf）
 $FileRoot   = "D:\LawService"             # 合权材料文件根目录
 $UploadFiles = $true                      # 是否上传材料文件本体（false 则只传案件数据）
 
-# 增量参数（一般不用改）
+# ---------------- 配置区 2：表名与字段映射 ----------------
+# 对方系统表结构变更（升级改列名等）时，只需改这里的映射，不用改下面任何代码。
+# 左边是立案后台的固定字段名（不能动），右边是对方数据库的列名（含表别名 l./c.）。
+$CaseTable  = 'Case_List'                 # 案件主表
+$PartyTable = 'Case_Custom'               # 当事人表
+$FileTable  = 'Case_FileList'             # 材料表
+$CaseIdCol  = 'ID'                        # 案件主表主键
+$CaseTimeCol = 'AddTime'                  # 案件创建时间列（增量水位依据）
+$PartyJoinCol = 'CaseId'                  # 当事人表关联案件主表的列
+$FileCaseCol  = 'CaseId'                  # 材料表关联案件主表的列
+
+# 案件字段映射：立案后台字段 = '对方列名（l.=案件主表 c.=当事人表）'
+$FieldMap = [ordered]@{
+    case_no             = 'l.CaseIdTxt'   # 案件编号（幂等键，必须有值）
+    case_reason         = 'l.AyMake'      # 案由
+    court_name          = 'l.Slfy'        # 受理法院
+    claim_amount        = 'l.Ssbd'        # 标的金额（文本也可以，自动转数字）
+    apply_date          = 'l.BegTime'     # 申请/收案日期
+    facts               = 'l.Des'         # 事实描述（text 类型也可以，自动清洗）
+    applicant_name      = 'c.CustName'    # 申请人/委托人名称
+    applicant_cert_no   = 'c.CustNums'    # 申请人证件号
+    respondent_name     = 'c.DCustName'   # 被申请人/对方名称
+    respondent_cert_no  = 'c.DCustNums'   # 被申请人证件号
+}
+
+# 材料字段映射：材料字段 = '对方列名'
+$FileMap = [ordered]@{
+    title      = 'Title'                  # 材料名称（如 起诉状/授权委托书）
+    file_path  = 'FilePath'               # 文件相对路径
+    file_type  = 'FileType'               # 文件类型
+    file_size  = 'FileSize'               # 文件大小（字节）
+}
+
+# 案件过滤条件（WHERE 片段，用映射后的列名写，默认跳过作废案）
+$CaseFilter = "l.CaseIdTxt <> '' AND l.CaseIdTxt NOT LIKE '作废%'"
+
+# ---------------- 配置区 3：增量参数（一般不用改） ----------------
 $BatchSize   = 100                        # 每批推送案件数
 $OverlapDays = 1                          # 水位回看天数（覆盖时钟误差和近期变更）
 # -----------------------------------------------------
@@ -103,9 +139,9 @@ function Send-MaterialFile($client, $caseNo, $title, $filePath) {
         $content = New-Object System.Net.Http.MultipartFormDataContent
         $fc = New-Object System.Net.Http.StreamContent($fs)
         $content.Add($fc, "file", [System.IO.Path]::GetFileName($full))
-        $content.Add((New-Object System.Net.Http.StringContent($caseNo)), "case_no")
-        $content.Add((New-Object System.Net.Http.StringContent("$title")), "title")
-        $content.Add((New-Object System.Net.Http.StringContent("$filePath")), "source_path")
+        $content.Add((New-Object System.Net.Http.StringContent($caseNo, [System.Text.Encoding]::UTF8)), "case_no")
+        $content.Add((New-Object System.Net.Http.StringContent("$title", [System.Text.Encoding]::UTF8)), "title")
+        $content.Add((New-Object System.Net.Http.StringContent("$filePath", [System.Text.Encoding]::UTF8)), "source_path")
         $resp = $client.PostAsync("$BaseUrl/api/sync/push/files", $content).Result
         return $resp.IsSuccessStatusCode
     } catch {
@@ -127,6 +163,32 @@ function To-DateStr($v) {
     return ""
 }
 
+# 根据字段映射配置生成抽取 SQL（l.=案件主表 c.=当事人表）
+function Build-CaseSql($after) {
+    $selects = @("l.$CaseIdCol AS ID", "l.$CaseTimeCol AS AddTime")
+    foreach ($k in $FieldMap.Keys) {
+        $expr = $FieldMap[$k]
+        if ($k -eq 'facts') {
+            # 描述字段可能是 text 类型且含换行：转 NVARCHAR 并清洗控制字符
+            $selects += "REPLACE(REPLACE(REPLACE(CAST($expr AS NVARCHAR(MAX)), CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' ') AS [$k]"
+        } else {
+            $selects += "$expr AS [$k]"
+        }
+    }
+    $caseNoCol = $FieldMap['case_no']
+    $afterStr = $after.ToString("yyyy-MM-dd HH:mm:ss")
+    return ("SELECT $($selects -join ', ') FROM $CaseTable l " +
+            "LEFT JOIN $PartyTable c ON c.$PartyJoinCol = l.$CaseIdCol " +
+            "WHERE $CaseFilter AND l.$CaseTimeCol > '$afterStr' ORDER BY l.$CaseTimeCol")
+}
+
+function Build-FileSql($ids) {
+    $selects = @("$FileCaseCol AS CaseId")
+    foreach ($k in $FileMap.Keys) { $selects += "$($FileMap[$k]) AS [$k]" }
+    return ("SELECT $($selects -join ', ') FROM $FileTable " +
+            "WHERE $FileCaseCol IN ($ids) AND $($FileMap['file_path']) <> ''")
+}
+
 # ============ 主流程 ============
 try {
     # 1. 读取水位（首次运行从很早时间开始 = 全量同步）
@@ -141,18 +203,8 @@ try {
     $conn = Get-SqlConnection
     Log "数据库连接正常（$SqlServer / $SqlDb）"
 
-    # 2. 抽取增量案件（字段映射在此 SQL 与下方对象构造中完成）
-    $sql = @"
-SELECT l.ID, l.CaseIdTxt, l.AyMake, l.Slfy, l.Ssbd, l.BegTime, l.AddTime,
-       REPLACE(REPLACE(REPLACE(CAST(l.Des AS NVARCHAR(MAX)), CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' ') AS Des,
-       c.CustName, c.CustNums, c.DCustName, c.DCustNums
-FROM Case_List l
-LEFT JOIN Case_Custom c ON c.CaseId = l.ID
-WHERE l.CaseIdTxt <> '' AND l.CaseIdTxt NOT LIKE '作废%'
-  AND l.AddTime > '$($queryAfter.ToString("yyyy-MM-dd HH:mm:ss"))'
-ORDER BY l.AddTime
-"@
-    $cases = Invoke-Sql $conn $sql
+    # 2. 按映射配置抽取增量案件
+    $cases = Invoke-Sql $conn (Build-CaseSql $queryAfter)
     Log "增量案件: $($cases.Rows.Count) 件"
 
     # ===== 自检模式：只验证连接并预览，不推送、不写水位 =====
@@ -160,17 +212,16 @@ ORDER BY l.AddTime
         Log "【自检模式】不会推送任何数据"
         $show = $cases.Rows | Select-Object -First 5
         foreach ($r in $show) {
-            Log "  案件示例: $($r.CaseIdTxt) | $($r.CustName) 诉 $($r.DCustName) | $($r.AyMake)"
+            Log "  案件示例: $($r.case_no) | $($r.applicant_name) 诉 $($r.respondent_name) | $($r.case_reason)"
         }
         if ($cases.Rows.Count -gt 5) { Log "  ... 其余 $($cases.Rows.Count - 5) 件略" }
         # 材料文件可得性检查
         if ($cases.Rows.Count -gt 0 -and $UploadFiles) {
             $ids = ($cases.Rows | ForEach-Object { [int]$_.ID }) -join ','
-            $fr = Invoke-Sql $conn (
-                "SELECT FilePath FROM Case_FileList WHERE CaseId IN ($ids) AND FilePath <> ''")
+            $fr = Invoke-Sql $conn (Build-FileSql $ids)
             $exist = 0
             foreach ($f in $fr.Rows) {
-                if (Test-Path (Join-Path $FileRoot "$($f.FilePath)") -PathType Leaf) { $exist++ }
+                if (Test-Path (Join-Path $FileRoot "$($f.file_path)") -PathType Leaf) { $exist++ }
             }
             Log "材料文件检查: 记录 $($fr.Rows.Count) 条，磁盘存在 $exist 个（根目录 $FileRoot）"
             if ($fr.Rows.Count -gt 0 -and $exist -eq 0) {
@@ -194,45 +245,42 @@ ORDER BY l.AddTime
     Log "立案后台登录正常"
     $client = Get-HttpClient $token
 
+    # 3. 分批推送
     $maxTime = $watermark
     $totalIn = $totalUpd = $totalFiles = 0
-
-    # 3. 分批推送
     for ($i = 0; $i -lt $cases.Rows.Count; $i += $BatchSize) {
         $batchRows = $cases.Rows | Select-Object -Skip $i -First $BatchSize
         $ids = ($batchRows | ForEach-Object { [int]$_.ID }) -join ','
         # 本批案件的材料元数据
-        $fileRows = Invoke-Sql $conn (
-            "SELECT CaseId, Title, FilePath, FileType, FileSize FROM Case_FileList " +
-            "WHERE CaseId IN ($ids) AND FilePath <> ''")
+        $fileRows = Invoke-Sql $conn (Build-FileSql $ids)
         $matByCase = @{}
         foreach ($fr in $fileRows.Rows) {
             $cid = [int]$fr.CaseId
             if (-not $matByCase.ContainsKey($cid)) { $matByCase[$cid] = @() }
-            $fname = [System.IO.Path]::GetFileName("$($fr.FilePath)".Replace('/', '\'))
+            $fname = [System.IO.Path]::GetFileName("$($fr.file_path)".Replace('/', '\'))
             $matByCase[$cid] += ,@{
-                title = "$($fr.Title)"; file_name = $fname; file_path = "$($fr.FilePath)"
-                file_type = "$($fr.FileType)"; file_size = [int64]$fr.FileSize
+                title = "$($fr.title)"; file_name = $fname; file_path = "$($fr.file_path)"
+                file_type = "$($fr.file_type)"; file_size = [int64]$fr.file_size
             }
         }
         $list = @()
         foreach ($r in $batchRows) {
-            $cust = "$($r.CustName)".Trim(); $dcust = "$($r.DCustName)".Trim(); $ay = "$($r.AyMake)".Trim()
-            $name = if ($cust -and $dcust) { "${cust}诉${dcust}${ay}" } elseif ($ay) { $ay } else { "$($r.CaseIdTxt)".Trim() }
+            $cust = "$($r.applicant_name)".Trim(); $dcust = "$($r.respondent_name)".Trim(); $ay = "$($r.case_reason)".Trim()
+            $name = if ($cust -and $dcust) { "${cust}诉${dcust}${ay}" } elseif ($ay) { $ay } else { "$($r.case_no)".Trim() }
             $cid = [int]$r.ID
             $list += ,@{
-                case_no = "$($r.CaseIdTxt)".Trim()
+                case_no = "$($r.case_no)".Trim()
                 source_case_id = $cid
                 case_name = $name
                 case_reason = $ay
-                court_name = "$($r.Slfy)".Trim()
+                court_name = "$($r.court_name)".Trim()
                 applicant_name = $cust
-                applicant_cert_no = "$($r.CustNums)".Trim()
+                applicant_cert_no = "$($r.applicant_cert_no)".Trim()
                 respondent_name = $dcust
-                respondent_cert_no = "$($r.DCustNums)".Trim()
-                claim_amount = (To-Num $r.Ssbd)
-                facts = "$($r.Des)"
-                apply_date = (To-DateStr $r.BegTime)
+                respondent_cert_no = "$($r.respondent_cert_no)".Trim()
+                claim_amount = (To-Num $r.claim_amount)
+                facts = "$($r.facts)"
+                apply_date = (To-DateStr $r.apply_date)
                 materials = $(if ($matByCase.ContainsKey($cid)) { $matByCase[$cid] } else { @() })
             }
             if ($r.AddTime -gt $maxTime) { $maxTime = $r.AddTime }
@@ -245,7 +293,7 @@ ORDER BY l.AddTime
         if ($UploadFiles) {
             foreach ($fr in $fileRows.Rows) {
                 $caseRow = $batchRows | Where-Object { [int]$_.ID -eq [int]$fr.CaseId } | Select-Object -First 1
-                if ($caseRow -and (Send-MaterialFile $client "$($caseRow.CaseIdTxt)".Trim() "$($fr.Title)" "$($fr.FilePath)")) {
+                if ($caseRow -and (Send-MaterialFile $client "$($caseRow.case_no)".Trim() "$($fr.title)" "$($fr.file_path)")) {
                     $totalFiles++
                 }
             }
