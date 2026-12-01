@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # 合权案件管理系统 → 法院立案管理后台  数据实时推送脚本
 #
 # 原理：直接读本机 SQL Server 的案件表 → 按接口约定做字段映射
@@ -7,9 +7,12 @@
 #
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File hequan_push.ps1
 #       建议用 Windows 计划任务每 10 分钟跑一次（对接说明.md 有建任务命令）。
+#       首次配置时先用 -Test 自检（只验证连接并预览，不推送任何数据）：
+#       powershell -NoProfile -ExecutionPolicy Bypass -File hequan_push.ps1 -Test
 #
 # 只需修改下面【配置区】，其他不用动。
 # ============================================================
+param([switch]$Test)
 
 # ---------------- 配置区（只需改这里） ----------------
 # 合权数据库连接（SqlUser/SqlPass 留空则用 Windows 集成认证）
@@ -136,8 +139,7 @@ try {
     Log "开始推送，增量水位: $($queryAfter.ToString('yyyy-MM-dd HH:mm:ss'))"
 
     $conn = Get-SqlConnection
-    $token = Get-Token
-    $client = Get-HttpClient $token
+    Log "数据库连接正常（$SqlServer / $SqlDb）"
 
     # 2. 抽取增量案件（字段映射在此 SQL 与下方对象构造中完成）
     $sql = @"
@@ -152,6 +154,45 @@ ORDER BY l.AddTime
 "@
     $cases = Invoke-Sql $conn $sql
     Log "增量案件: $($cases.Rows.Count) 件"
+
+    # ===== 自检模式：只验证连接并预览，不推送、不写水位 =====
+    if ($Test) {
+        Log "【自检模式】不会推送任何数据"
+        $show = $cases.Rows | Select-Object -First 5
+        foreach ($r in $show) {
+            Log "  案件示例: $($r.CaseIdTxt) | $($r.CustName) 诉 $($r.DCustName) | $($r.AyMake)"
+        }
+        if ($cases.Rows.Count -gt 5) { Log "  ... 其余 $($cases.Rows.Count - 5) 件略" }
+        # 材料文件可得性检查
+        if ($cases.Rows.Count -gt 0 -and $UploadFiles) {
+            $ids = ($cases.Rows | ForEach-Object { [int]$_.ID }) -join ','
+            $fr = Invoke-Sql $conn (
+                "SELECT FilePath FROM Case_FileList WHERE CaseId IN ($ids) AND FilePath <> ''")
+            $exist = 0
+            foreach ($f in $fr.Rows) {
+                if (Test-Path (Join-Path $FileRoot "$($f.FilePath)") -PathType Leaf) { $exist++ }
+            }
+            Log "材料文件检查: 记录 $($fr.Rows.Count) 条，磁盘存在 $exist 个（根目录 $FileRoot）"
+            if ($fr.Rows.Count -gt 0 -and $exist -eq 0) {
+                Log "  ⚠ 一条都找不到，请检查 `$FileRoot 配置是否指向材料根目录"
+            }
+        }
+        # 立案后台连通性
+        try {
+            [void](Get-Token)
+            Log "立案后台登录正常（$BaseUrl）"
+        } catch {
+            Log "立案后台连接失败: $($_.Exception.Message)"
+            Log "  请检查 `$BaseUrl、账号密码，以及到 ${BaseUrl} 的网络是否可达"
+        }
+        $conn.Close()
+        Log "自检完成。确认无误后去掉 -Test 正式运行"
+        exit 0
+    }
+
+    $token = Get-Token
+    Log "立案后台登录正常"
+    $client = Get-HttpClient $token
 
     $maxTime = $watermark
     $totalIn = $totalUpd = $totalFiles = 0
