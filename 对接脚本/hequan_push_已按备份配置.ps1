@@ -104,9 +104,9 @@ function Log($msg) {
 
 function Get-SqlConnection {
     if ($SqlUser) {
-        $cs = "Server=$SqlServer;Database=$SqlDb;User ID=$SqlUser;Password=$SqlPass;TrustServerCertificate=True"
+        $cs = "Server=$SqlServer;Database=$SqlDb;User ID=$SqlUser;Password=$SqlPass;Encrypt=False;TrustServerCertificate=True"
     } else {
-        $cs = "Server=$SqlServer;Database=$SqlDb;Integrated Security=True"
+        $cs = "Server=$SqlServer;Database=$SqlDb;Integrated Security=True;Encrypt=False;TrustServerCertificate=True"
     }
     $conn = New-Object System.Data.SqlClient.SqlConnection($cs)
     $conn.Open()
