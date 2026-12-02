@@ -148,6 +148,32 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** 带登录态打开/下载材料文件（新标签页在线预览 PDF 等） */
+export async function openCaseFile(id: number, fallbackName: string) {
+  const token = localStorage.getItem('admin_token') || '';
+  const res = await fetch(`${API_BASE}/case-files/${id}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { msg = (await res.json()).detail || msg; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  // 浏览器能预览的（pdf/图片）直接开新标签；不能预览的触发下载
+  const ext = (fallbackName.split('.').pop() || '').toLowerCase();
+  if (!['pdf', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'txt'].includes(ext)) {
+    a.download = fallbackName;
+  }
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 export interface AdminInfo {
   id: number;
   username: string;

@@ -2150,6 +2150,27 @@ def sync_heartbeat(body: SyncHeartbeat, admin: dict = Depends(current_admin)):
     return {'ok': True}
 
 
+@app.get('/api/case-files/{file_id}/download')
+def download_case_file(file_id: int, admin: dict = Depends(current_admin)):
+    """下载/在线查看材料文件（同步或手动上传的），文件名用中文材料名"""
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('SELECT file_name, file_path, title, upload_status FROM case_files WHERE id=%s', (file_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(404, '材料记录不存在')
+    rel = row['file_path'] or ''
+    if not rel.startswith('documents/uploads/'):
+        raise HTTPException(404, '文件尚未传输到本系统（对方只同步了材料清单，本体待传）')
+    target = (TOOL_DIR / rel).resolve()
+    uploads_root = (TOOL_DIR / 'documents' / 'uploads').resolve()
+    if uploads_root not in target.parents or not target.exists():
+        raise HTTPException(404, '文件不存在或已被清理')
+    ext = os.path.splitext(row['file_name'] or '')[1]
+    base = re.sub(r'[\\/:*?"<>|\r\n\t]+', '_', (row.get('title') or '').strip())[:60]
+    fname = f'{base}{ext}' if base else (row['file_name'] or 'file')
+    return FileResponse(target, filename=fname, content_disposition_type='inline')
+
+
 @app.get('/api/sync/files')
 def sync_files(status: int | None = None, admin: dict = Depends(current_admin)):
     """合权同步材料文件清单（含本体是否已到位的状态）"""

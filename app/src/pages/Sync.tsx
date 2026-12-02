@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { DatabaseZap, FileUp, RefreshCw, Loader2, CheckCircle2, XCircle, HeartPulse } from 'lucide-react';
+import { openCaseFile } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -297,7 +298,19 @@ export default function Sync() {
               {files?.items.map((f) => (
                 <TableRow key={f.id}>
                   <TableCell className="whitespace-nowrap">{f.case_no}</TableCell>
-                  <TableCell>{f.title || f.file_name}</TableCell>
+                  <TableCell>
+                    {f.upload_status === 1 ? (
+                      <button
+                        type="button"
+                        className="text-[hsl(210,70%,40%)] underline-offset-2 hover:underline"
+                        onClick={() => openCaseFile(f.id, f.title || f.file_name).catch((e) => toast.error(e instanceof Error ? e.message : '打开失败'))}
+                      >
+                        {f.title || f.file_name}
+                      </button>
+                    ) : (
+                      <span className="text-muted-foreground">{f.title || f.file_name}</span>
+                    )}
+                  </TableCell>
                   <TableCell><Badge variant="outline">{f.file_category}</Badge></TableCell>
                   <TableCell>
                     {f.upload_status === 1

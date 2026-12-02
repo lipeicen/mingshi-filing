@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
-import { api, type CaseRow, type CaseDetail } from '@/lib/api';
+import { api, openCaseFile, type CaseRow, type CaseDetail } from '@/lib/api';
 import { CASE_STATUS, CASE_STATUS_BADGE, fmtAmount } from '@/lib/constants';
 
 const PAGE_SIZE = 15;
@@ -212,7 +212,17 @@ export default function Cases() {
                   <ul className="space-y-1">
                     {detail.files.map((f) => (
                       <li key={String(f.id)} className="flex justify-between gap-2">
-                        <span>{String(f.title || f.file_name)}</span>
+                        {Number(f.upload_status) === 1 ? (
+                          <button
+                            type="button"
+                            className="text-left text-[hsl(210,70%,40%)] underline-offset-2 hover:underline"
+                            onClick={() => openCaseFile(Number(f.id), String(f.title || f.file_name)).catch((e) => toast.error(e instanceof Error ? e.message : '打开失败'))}
+                          >
+                            {String(f.title || f.file_name)}
+                          </button>
+                        ) : (
+                          <span className="text-muted-foreground">{String(f.title || f.file_name)}（待传）</span>
+                        )}
                         <Badge variant="outline" className="shrink-0">{String(f.file_category)}</Badge>
                       </li>
                     ))}
