@@ -2051,14 +2051,6 @@ async def sync_push_file(file: UploadFile = File(...), case_no: str = Form(...),
     safe_no = re.sub(r'[^\w.\-一-鿿（）()]', '_', case_no)[:50]
     dest_dir = SYNCED_FILES_DIR / safe_no
     dest_dir.mkdir(parents=True, exist_ok=True)
-    target = dest_dir / name
-    with open(target, 'wb') as out:
-        while True:
-            chunk = await file.read(8 * 1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-    rel_path = f'documents/uploads/synced/{safe_no}/{name}'
     with db() as conn, conn.cursor() as cur:
         cur.execute('SELECT id FROM cases WHERE case_no=%s', (case_no,))
         row = cur.fetchone()
@@ -2069,8 +2061,29 @@ async def sync_push_file(file: UploadFile = File(...), case_no: str = Form(...),
                     "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='case_files' AND COLUMN_NAME='title'")
         if cur.fetchone()['c'] == 0:
             cur.execute("ALTER TABLE case_files ADD COLUMN title VARCHAR(200) DEFAULT '' AFTER file_category")
-        cur.execute('SELECT id FROM case_files WHERE case_id=%s AND file_name=%s', (cid, name))
+        cur.execute('SELECT id, file_path FROM case_files WHERE case_id=%s AND file_name=%s', (cid, name))
         frow = cur.fetchone()
+        # 存储文件名：优先用中文材料名（如 上诉状.pdf），重复推送覆盖原路径，同题材料加序号
+        reused = False
+        if frow and (frow.get('file_path') or '').startswith('documents/uploads/synced/') \
+                and (TOOL_DIR / frow['file_path']).exists():
+            target = TOOL_DIR / frow['file_path']
+            reused = True
+        else:
+            base = re.sub(r'[\\/:*?"<>|\r\n\t]+', '_', (title or '').strip())[:60]
+            store = f'{base}{ext}' if base else name
+            target = dest_dir / store
+            n = 2
+            while target.exists():
+                target = dest_dir / f'{base}({n}){ext}'
+                n += 1
+        with open(target, 'wb') as out:
+            while True:
+                chunk = await file.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+        rel_path = f'documents/uploads/synced/{safe_no}/{target.name}'
         if frow:
             cur.execute('UPDATE case_files SET file_path=%s, upload_status=1, file_category=%s, title=%s WHERE id=%s',
                         (rel_path, normalize_file_category(title, name), (title or '')[:200], frow['id']))
