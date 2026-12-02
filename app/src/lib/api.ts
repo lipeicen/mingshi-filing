@@ -361,6 +361,7 @@ export const api = {
   syncStatus: () => req<SyncStatus>('/sync/status'),
   syncRuns: () => req<{ items: SyncRun[] }>('/sync/runs'),
   syncPushLogs: () => req<{ items: SyncPushLog[] }>('/sync/push/logs'),
+  syncMonitor: () => req<SyncMonitor>('/sync/monitor'),
 };
 
 export interface SyncStatus {
@@ -395,4 +396,29 @@ export interface SyncPushLog {
   materials_new: number;
   status: string;
   message: string | null;
+}
+
+export interface SyncHeartbeat {
+  id: number;
+  source: string;
+  host: string;
+  db_server: string;
+  db_name: string;
+  mode: string;
+  status: string;
+  cases_found: number;
+  files_uploaded: number;
+  message: string | null;
+  created_at: string | null;
+}
+
+export interface SyncMonitor {
+  configured: boolean;
+  health: 'ok' | 'error' | 'timeout' | 'unknown';
+  last: SyncHeartbeat | null;
+  minutes_since: number | null;
+  total_24h: number;
+  fails_24h: number;
+  last_fail: { message: string | null; created_at: string | null } | null;
+  timeout_min: number;
 }

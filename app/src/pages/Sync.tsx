@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { DatabaseZap, FileUp, RefreshCw, Loader2, CheckCircle2, XCircle } from 'lucide-react';
+import { DatabaseZap, FileUp, RefreshCw, Loader2, CheckCircle2, XCircle, HeartPulse } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { api, type SyncRun, type SyncPushLog, type SyncStatus } from '@/lib/api';
+import { api, type SyncRun, type SyncPushLog, type SyncStatus, type SyncMonitor } from '@/lib/api';
 
 function fmtSize(bytes: number) {
   if (bytes >= 2 ** 30) return `${(bytes / 2 ** 30).toFixed(2)} GB`;
@@ -18,6 +18,7 @@ export default function Sync() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [runs, setRuns] = useState<SyncRun[]>([]);
   const [pushLogs, setPushLogs] = useState<SyncPushLog[]>([]);
+  const [monitor, setMonitor] = useState<SyncMonitor | null>(null);
   const [pct, setPct] = useState<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -27,6 +28,7 @@ export default function Sync() {
     api.syncStatus().then(setStatus).catch(() => { /* 忽略 */ });
     api.syncRuns().then((r) => setRuns(r.items)).catch(() => { /* 忽略 */ });
     api.syncPushLogs().then((r) => setPushLogs(r.items)).catch(() => { /* 忽略 */ });
+    api.syncMonitor().then(setMonitor).catch(() => { /* 忽略 */ });
   }, []);
 
   useEffect(() => {
@@ -66,6 +68,53 @@ export default function Sync() {
           上传合权案件管理系统的 SQL Server 备份（.bak，或含备份的 .rar/.zip），系统自动还原并按案件编号幂等增量同步到本后台。
         </p>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <HeartPulse className="h-4 w-4" /> 对接状态监测
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {!monitor?.configured ? (
+            <p className="text-sm text-muted-foreground">
+              尚未收到对方系统的推送心跳。对方服务器部署 <code>hequan_push.ps1</code> 后，每次运行（含自检和失败）都会自动上报状态到这里。
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
+                <span className={`inline-block h-3 w-3 rounded-full ${
+                  monitor.health === 'ok' ? 'bg-[hsl(140,60%,45%)]' :
+                  monitor.health === 'unknown' ? 'bg-gray-400' : 'bg-[hsl(0,70%,55%)]'}`} />
+                <span className="text-sm font-medium">
+                  {monitor.health === 'ok' && '对接正常'}
+                  {monitor.health === 'error' && '对方脚本最近一次运行失败'}
+                  {monitor.health === 'timeout' && `超过 ${monitor.timeout_min} 分钟未收到心跳，对方脚本可能已停止`}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  24 小时内运行 {monitor.total_24h} 次，失败 {monitor.fails_24h} 次
+                </span>
+              </div>
+              {monitor.last && (
+                <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm md:grid-cols-4">
+                  <div><span className="text-muted-foreground">最近心跳：</span>{monitor.last.created_at}（{monitor.minutes_since} 分钟前）</div>
+                  <div><span className="text-muted-foreground">对方服务器：</span>{monitor.last.host || '—'}</div>
+                  <div><span className="text-muted-foreground">数据库：</span>{monitor.last.db_server} / {monitor.last.db_name}</div>
+                  <div><span className="text-muted-foreground">模式：</span>{monitor.last.mode === 'test' ? '自检' : '正式推送'}</div>
+                </div>
+              )}
+              {monitor.last && (
+                <p className="text-sm text-muted-foreground">{monitor.last.message}</p>
+              )}
+              {monitor.health === 'error' && monitor.last_fail?.message && (
+                <div className="rounded-md bg-[hsl(0,70%,96%)] px-3 py-2 text-sm text-[hsl(0,60%,40%)]">
+                  最近错误（{monitor.last_fail.created_at}）：{monitor.last_fail.message}
+                </div>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

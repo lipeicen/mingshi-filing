@@ -2082,6 +2082,84 @@ def sync_push_logs(admin: dict = Depends(current_admin)):
         return {'items': []}
 
 
+# ---- 对接监测：对方推送脚本每次运行都上报心跳（含失败），后台据此判断对接健康状态 ----
+SYNC_HEARTBEAT_SQL = '''CREATE TABLE IF NOT EXISTS sync_heartbeat (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    source VARCHAR(50), host VARCHAR(100), db_server VARCHAR(200), db_name VARCHAR(100),
+    mode VARCHAR(10), status VARCHAR(20),
+    cases_found INT DEFAULT 0, files_uploaded INT DEFAULT 0,
+    message TEXT, created_at DATETIME)'''
+
+HEARTBEAT_TIMEOUT_MIN = 30      # 超过 30 分钟无成功心跳视为异常（推送计划任务建议 10 分钟一次）
+
+
+class SyncHeartbeat(BaseModel):
+    source: str | None = '合权系统'
+    host: str | None = ''           # 对方服务器机器名
+    db_server: str | None = ''
+    db_name: str | None = ''
+    mode: str | None = 'run'        # run=正式推送 / test=自检
+    status: str | None = 'ok'       # ok / fail
+    cases_found: int | None = 0
+    files_uploaded: int | None = 0
+    message: str | None = ''
+
+
+@app.post('/api/sync/heartbeat')
+def sync_heartbeat(body: SyncHeartbeat, admin: dict = Depends(current_admin)):
+    """接收对方推送脚本的心跳（每次运行都报，不管有没有新案件）"""
+    with db() as conn, conn.cursor() as cur:
+        cur.execute(SYNC_HEARTBEAT_SQL)
+        cur.execute('INSERT INTO sync_heartbeat (source,host,db_server,db_name,mode,status,'
+                    'cases_found,files_uploaded,message,created_at) '
+                    'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                    ((body.source or '')[:50], (body.host or '')[:100],
+                     (body.db_server or '')[:200], (body.db_name or '')[:100],
+                     (body.mode or '')[:10], (body.status or '')[:20],
+                     body.cases_found or 0, body.files_uploaded or 0,
+                     (body.message or '')[:2000], datetime.now()))
+        conn.commit()
+    return {'ok': True}
+
+
+@app.get('/api/sync/monitor')
+def sync_monitor(admin: dict = Depends(current_admin)):
+    """对接健康状态：最近心跳、是否超时、24 小时统计"""
+    try:
+        with db() as conn, conn.cursor() as cur:
+            cur.execute('SELECT * FROM sync_heartbeat ORDER BY id DESC LIMIT 1')
+            last = cur.fetchone()
+            cur.execute("SELECT COUNT(*) c FROM sync_heartbeat WHERE created_at > DATE_SUB(NOW(), INTERVAL 1 DAY)")
+            total_24h = cur.fetchone()['c']
+            cur.execute("SELECT COUNT(*) c FROM sync_heartbeat "
+                        "WHERE status='fail' AND created_at > DATE_SUB(NOW(), INTERVAL 1 DAY)")
+            fails_24h = cur.fetchone()['c']
+            cur.execute("SELECT message, created_at FROM sync_heartbeat "
+                        "WHERE status='fail' ORDER BY id DESC LIMIT 1")
+            last_fail = cur.fetchone()
+    except pymysql.err.ProgrammingError:
+        return {'configured': False, 'health': 'unknown', 'last': None,
+                'minutes_since': None, 'total_24h': 0, 'fails_24h': 0, 'last_fail': None,
+                'timeout_min': HEARTBEAT_TIMEOUT_MIN}
+    if not last:
+        return {'configured': False, 'health': 'unknown', 'last': None,
+                'minutes_since': None, 'total_24h': 0, 'fails_24h': 0, 'last_fail': None,
+                'timeout_min': HEARTBEAT_TIMEOUT_MIN}
+    minutes = (datetime.now() - last['created_at']).total_seconds() / 60
+    if last['status'] == 'fail':
+        health = 'error'
+    elif minutes > HEARTBEAT_TIMEOUT_MIN:
+        health = 'timeout'
+    else:
+        health = 'ok'
+    for r in (last, last_fail):
+        if r and r.get('created_at'):
+            r['created_at'] = r['created_at'].strftime('%Y-%m-%d %H:%M:%S')
+    return {'configured': True, 'health': health, 'last': last,
+            'minutes_since': round(minutes, 1), 'total_24h': total_24h, 'fails_24h': fails_24h,
+            'last_fail': last_fail, 'timeout_min': HEARTBEAT_TIMEOUT_MIN}
+
+
 # ---------------- 生产模式：托管前端构建产物 ----------------
 if DIST_DIR.exists():
     app.mount('/assets', StaticFiles(directory=DIST_DIR / 'assets'), name='assets')

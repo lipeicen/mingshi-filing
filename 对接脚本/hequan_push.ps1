@@ -147,6 +147,23 @@ function Post-Json($client, $url, $obj) {
     return ($body | ConvertFrom-Json)
 }
 
+# 心跳上报：让立案后台能看到对接是否健康（失败也报，不影响主流程）
+function Send-Heartbeat($mode, $status, $msg, $casesFound, $filesUp) {
+    try {
+        $t = Get-Token
+        $c = Get-HttpClient $t
+        [void](Post-Json $c "$BaseUrl/api/sync/heartbeat" @{
+            source = "合权系统"; host = "$(if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { '未知' })"
+            db_server = "$SqlServer"; db_name = "$SqlDb"
+            mode = $mode; status = $status
+            cases_found = [int]$casesFound; files_uploaded = [int]$filesUp
+            message = "$msg"
+        })
+    } catch {
+        Log "  （心跳上报失败，不影响主流程: $($_.Exception.Message)）"
+    }
+}
+
 function Send-MaterialFile($client, $caseNo, $title, $filePath) {
     try {
         $full = Join-Path $FileRoot $filePath
@@ -274,6 +291,7 @@ try {
         }
         $conn.Close()
         Log "自检完成。确认无误后去掉 -Test 正式运行"
+        Send-Heartbeat 'test' 'ok' "自检完成，增量案件 $($cases.Rows.Count) 件" $cases.Rows.Count 0
         exit 0
     }
 
@@ -348,7 +366,9 @@ try {
     $conn.Close()
 
     Log "推送完成: 新增 $totalIn，更新 $totalUpd，材料文件上传 $totalFiles 个"
+    Send-Heartbeat 'run' 'ok' "推送完成: 新增 $totalIn，更新 $totalUpd，材料文件 $totalFiles 个" $cases.Rows.Count $totalFiles
 } catch {
     Log "出错: $($_.Exception.Message)"
+    Send-Heartbeat 'run' 'fail' $_.Exception.Message 0 0
     exit 1
 }
