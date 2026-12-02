@@ -42,7 +42,7 @@ def run_sql(sql, db='master', timeout=280):
     """通过 sqlcmd 执行 SQL。结果写入 UTF-16 临时文件读回，避免控制台代码页乱码"""
     fd, outpath = tempfile.mkstemp(suffix='.txt')
     os.close(fd)
-    cmd = [SQLCMD, '-S', LOCALDB, '-E', '-d', db, '-f', '65001', '-y', '0',
+    cmd = [SQLCMD, '-S', LOCALDB, '-E', '-d', db, '-f', '65001', '-y', '0', '-b',
            '-u', '-o', outpath, '-Q', f'SET NOCOUNT ON; {sql}']
     r = subprocess.run(cmd, capture_output=True, timeout=timeout)
     try:

@@ -1,4 +1,4 @@
-﻿# ============================================================
+# ============================================================
 # 合权案件管理系统 → 法院立案管理后台  数据实时推送脚本
 #
 # 原理：直接读本机 SQL Server 的案件表 → 按【字段映射配置】转换
@@ -151,7 +151,11 @@ function Send-MaterialFile($client, $caseNo, $title, $filePath) {
     try {
         $content = New-Object System.Net.Http.MultipartFormDataContent
         $fc = New-Object System.Net.Http.StreamContent($fs)
-        $content.Add($fc, "file", [System.IO.Path]::GetFileName($full))
+        $realName = [System.IO.Path]::GetFileName($full)
+        # multipart 里的文件名用 ASCII 占位（避免 .NET 把中文编成 RFC2047 服务端难解析），
+        # 真实中文文件名通过 file_name 表单字段传
+        $content.Add($fc, "file", "upload.bin")
+        $content.Add((New-Object System.Net.Http.StringContent($realName, [System.Text.Encoding]::UTF8)), "file_name")
         $content.Add((New-Object System.Net.Http.StringContent($caseNo, [System.Text.Encoding]::UTF8)), "case_no")
         $content.Add((New-Object System.Net.Http.StringContent("$title", [System.Text.Encoding]::UTF8)), "title")
         $content.Add((New-Object System.Net.Http.StringContent("$filePath", [System.Text.Encoding]::UTF8)), "source_path")

@@ -2020,12 +2020,19 @@ def sync_push_cases(body: SyncPushBody, admin: dict = Depends(current_admin)):
 @app.post('/api/sync/push/files')
 async def sync_push_file(file: UploadFile = File(...), case_no: str = Form(...),
                          title: str = Form(''), source_path: str = Form(''),
+                         file_name: str = Form(''),
                          admin: dict = Depends(current_admin)):
     """接收单个材料文件本体并关联到案件（案号幂等，重复传覆盖）"""
     case_no = (case_no or '').strip()
     if not case_no:
         raise HTTPException(400, 'case_no 不能为空')
-    raw_name = fix_filename(file.filename or 'file').replace('\\', '/').rsplit('/', 1)[-1]
+    raw_name = file_name or file.filename or 'file'
+    # .NET 客户端会把中文文件名编码成 RFC2047（=?utf-8?B?...?=），需要解码
+    if '=?' in raw_name:
+        from email.header import decode_header
+        raw_name = ''.join(p.decode(cs or 'utf-8') if isinstance(p, bytes) else p
+                           for p, cs in decode_header(raw_name))
+    raw_name = fix_filename(raw_name).replace('\\', '/').rsplit('/', 1)[-1]
     name = re.sub(r'[^\w.\-一-鿿]', '_', raw_name)[:100]
     ext = os.path.splitext(name)[1].lower()
     if ext in SYNC_FILE_DENY:

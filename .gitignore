@@ -43,3 +43,4 @@ _migrate_preserve.py
 _pushtest/
 对接脚本/*.log
 对接脚本/*_state.json
+_e2e_*/
