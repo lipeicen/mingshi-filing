@@ -1987,16 +1987,27 @@ def sync_push_cases(body: SyncPushBody, admin: dict = Depends(current_admin)):
                 # 材料元数据登记（文件本体经 /api/sync/push/files 到位后 upload_status=1）
                 mats = _mats(c)
                 if mats:
+                    # title 列用于展示中文材料名（文件本体按 GUID 名存储，幂等键不变）
+                    cur.execute("SELECT COUNT(*) c FROM information_schema.COLUMNS "
+                                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='case_files' AND COLUMN_NAME='title'")
+                    if cur.fetchone()['c'] == 0:
+                        cur.execute("ALTER TABLE case_files ADD COLUMN title VARCHAR(200) DEFAULT '' AFTER file_category")
                     cur.execute('SELECT file_name FROM case_files WHERE case_id=%s', (cid,))
                     existing = {r['file_name'] for r in cur.fetchall()}
                     for m in mats:
                         fname = (m.get('file_name') or os.path.basename(
                             str(m.get('file_path') or '').replace('\\', '/')) or '')[:100]
-                        if not fname or fname in existing:
+                        if not fname:
                             continue
-                        cur.execute('INSERT INTO case_files (case_id, file_category, file_name, file_path, upload_status) '
-                                    'VALUES (%s,%s,%s,%s,0)',
-                                    (cid, normalize_file_category(m.get('title'), fname), fname,
+                        title = str(m.get('title') or '')[:200]
+                        if fname in existing:
+                            if title:
+                                cur.execute('UPDATE case_files SET title=%s WHERE case_id=%s AND file_name=%s',
+                                            (title, cid, fname))
+                            continue
+                        cur.execute('INSERT INTO case_files (case_id, file_category, title, file_name, file_path, upload_status) '
+                                    'VALUES (%s,%s,%s,%s,%s,0)',
+                                    (cid, normalize_file_category(m.get('title'), fname), title, fname,
                                      f"hequan:{m.get('file_path', '')}"[:255]))
                         existing.add(fname)
                         mat_new += 1
@@ -2054,14 +2065,18 @@ async def sync_push_file(file: UploadFile = File(...), case_no: str = Form(...),
         if not row:
             raise HTTPException(404, f'案件 {case_no} 不存在，请先推送案件数据')
         cid = row['id']
+        cur.execute("SELECT COUNT(*) c FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='case_files' AND COLUMN_NAME='title'")
+        if cur.fetchone()['c'] == 0:
+            cur.execute("ALTER TABLE case_files ADD COLUMN title VARCHAR(200) DEFAULT '' AFTER file_category")
         cur.execute('SELECT id FROM case_files WHERE case_id=%s AND file_name=%s', (cid, name))
         frow = cur.fetchone()
         if frow:
-            cur.execute('UPDATE case_files SET file_path=%s, upload_status=1, file_category=%s WHERE id=%s',
-                        (rel_path, normalize_file_category(title, name), frow['id']))
+            cur.execute('UPDATE case_files SET file_path=%s, upload_status=1, file_category=%s, title=%s WHERE id=%s',
+                        (rel_path, normalize_file_category(title, name), (title or '')[:200], frow['id']))
         else:
-            cur.execute('INSERT INTO case_files (case_id, file_category, file_name, file_path, upload_status) '
-                        'VALUES (%s,%s,%s,%s,1)', (cid, normalize_file_category(title, name), name, rel_path))
+            cur.execute('INSERT INTO case_files (case_id, file_category, title, file_name, file_path, upload_status) '
+                        'VALUES (%s,%s,%s,%s,%s,1)', (cid, normalize_file_category(title, name), (title or '')[:200], name, rel_path))
         conn.commit()
     return {'ok': True, 'case_no': case_no, 'file': name, 'path': rel_path, 'size': target.stat().st_size}
 

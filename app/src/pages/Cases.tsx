@@ -211,9 +211,9 @@ export default function Cases() {
                   <h3 className="mb-2 font-medium text-muted-foreground">诉讼材料（{detail.files.length}）</h3>
                   <ul className="space-y-1">
                     {detail.files.map((f) => (
-                      <li key={String(f.id)} className="flex justify-between">
-                        <span>{String(f.file_name)}</span>
-                        <Badge variant="outline">{String(f.file_category)}</Badge>
+                      <li key={String(f.id)} className="flex justify-between gap-2">
+                        <span>{String(f.title || f.file_name)}</span>
+                        <Badge variant="outline" className="shrink-0">{String(f.file_category)}</Badge>
                       </li>
                     ))}
                   </ul>
