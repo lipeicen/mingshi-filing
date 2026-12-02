@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # 合权案件管理系统 → 法院立案管理后台  数据实时推送脚本
 #
 # 原理：直接读本机 SQL Server 的案件表 → 按【字段映射配置】转换
@@ -42,13 +42,16 @@ $PartyJoinCol = 'CaseId'                  # 当事人表关联案件主表的列
 $FileCaseCol  = 'CaseId'                  # 材料表关联案件主表的列
 
 # 当事人详情表（地址/电话/邮箱/证件号的来源，立案必填信息）
-$PartyInfoTable  = 'CustomDes'            # 申请人详情表
-$PartyInfoDTable = 'CustomDes_D'          # 被申请人详情表
+# 对方系统没有这两张表时，把表名改成 '' 即可（下方 d2./d3. 的映射也要一并删掉或置 ''）
+$PartyInfoTable  = 'CustomDes'            # 申请人详情表（没有就填 ''）
+$PartyInfoDTable = 'CustomDes_D'          # 被申请人详情表（没有就填 ''）
 $PartyInfoCustCol  = 'CustId'             # 当事人表中指向申请人详情的列
 $PartyInfoDCustCol = 'DCustId'            # 当事人表中指向被申请人详情表的列
 $PartyInfoIdCol = 'ID'                    # 详情表主键
 
-# 案件字段映射：立案后台字段 = '对方列名（l.=案件主表 c.=当事人表）'
+# 案件字段映射：立案后台字段 = '对方列名（l.=案件主表 c.=当事人表 d2./d3.=详情表）'
+# 注意：case_no（案件编号）是必填项，其他字段对方没有的话，删掉那一行或把值改成 '' 即可，
+#       后台对应栏位会显示为空，不影响同步，之后可在后台手动补录。
 $FieldMap = [ordered]@{
     case_no             = 'l.CaseIdTxt'   # 案件编号（幂等键，必须有值）
     case_reason         = 'l.AyMake'      # 案由
@@ -145,9 +148,13 @@ function Post-Json($client, $url, $obj) {
 }
 
 function Send-MaterialFile($client, $caseNo, $title, $filePath) {
-    $full = Join-Path $FileRoot $filePath
-    if (-not (Test-Path $full -PathType Leaf)) { return $false }
-    $fs = [System.IO.File]::OpenRead($full)
+    try {
+        $full = Join-Path $FileRoot $filePath
+        if (-not (Test-Path $full -PathType Leaf)) { return $false }
+        $fs = [System.IO.File]::OpenRead($full)
+    } catch {
+        return $false   # 路径非法或文件打不开，按跳过处理
+    }
     try {
         $content = New-Object System.Net.Http.MultipartFormDataContent
         $fc = New-Object System.Net.Http.StreamContent($fs)
@@ -185,6 +192,7 @@ function Build-CaseSql($after) {
     $selects = @("l.$CaseIdCol AS ID", "l.$CaseTimeCol AS AddTime")
     foreach ($k in $FieldMap.Keys) {
         $expr = $FieldMap[$k]
+        if (-not $expr -or "$expr".Trim() -eq '') { $expr = "''" }   # 缺字段留空即可，自动填空串
         if ($k -eq 'facts') {
             # 描述字段可能是 text 类型且含换行：转 NVARCHAR 并清洗控制字符
             $selects += "REPLACE(REPLACE(REPLACE(CAST($expr AS NVARCHAR(MAX)), CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' ') AS [$k]"
@@ -192,12 +200,19 @@ function Build-CaseSql($after) {
             $selects += "$expr AS [$k]"
         }
     }
-    $caseNoCol = $FieldMap['case_no']
+    # 详情表可选：表名留空则不 JOIN（对方系统没有该表时也能跑）
+    $joinD2 = ""
+    if ($PartyInfoTable) {
+        $joinD2 = "LEFT JOIN $PartyInfoTable d2 ON CAST(c.$PartyInfoCustCol AS VARCHAR(50)) = CAST(d2.$PartyInfoIdCol AS VARCHAR(50)) "
+    }
+    $joinD3 = ""
+    if ($PartyInfoDTable) {
+        $joinD3 = "LEFT JOIN $PartyInfoDTable d3 ON CAST(c.$PartyInfoDCustCol AS VARCHAR(50)) = CAST(d3.$PartyInfoIdCol AS VARCHAR(50)) "
+    }
     $afterStr = $after.ToString("yyyy-MM-dd HH:mm:ss")
     return ("SELECT $($selects -join ', ') FROM $CaseTable l " +
             "LEFT JOIN $PartyTable c ON c.$PartyJoinCol = l.$CaseIdCol " +
-            "LEFT JOIN $PartyInfoTable d2 ON CAST(c.$PartyInfoCustCol AS VARCHAR(50)) = CAST(d2.$PartyInfoIdCol AS VARCHAR(50)) " +
-            "LEFT JOIN $PartyInfoDTable d3 ON CAST(c.$PartyInfoDCustCol AS VARCHAR(50)) = CAST(d3.$PartyInfoIdCol AS VARCHAR(50)) " +
+            $joinD2 + $joinD3 +
             "WHERE $CaseFilter AND l.$CaseTimeCol > '$afterStr' ORDER BY l.$CaseTimeCol")
 }
 
@@ -240,7 +255,9 @@ try {
             $fr = Invoke-Sql $conn (Build-FileSql $ids)
             $exist = 0
             foreach ($f in $fr.Rows) {
-                if (Test-Path (Join-Path $FileRoot "$($f.file_path)") -PathType Leaf) { $exist++ }
+                try {
+                    if (Test-Path (Join-Path $FileRoot "$($f.file_path)") -PathType Leaf) { $exist++ }
+                } catch { }   # 路径含非法字符按不存在处理
             }
             Log "材料文件检查: 记录 $($fr.Rows.Count) 条，磁盘存在 $exist 个（根目录 $FileRoot）"
             if ($fr.Rows.Count -gt 0 -and $exist -eq 0) {
