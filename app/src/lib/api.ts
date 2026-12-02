@@ -362,6 +362,7 @@ export const api = {
   syncRuns: () => req<{ items: SyncRun[] }>('/sync/runs'),
   syncPushLogs: () => req<{ items: SyncPushLog[] }>('/sync/push/logs'),
   syncMonitor: () => req<SyncMonitor>('/sync/monitor'),
+  syncFiles: (status?: number) => req<SyncFilesResult>(`/sync/files${status === undefined ? '' : `?status=${status}`}`),
 };
 
 export interface SyncStatus {
@@ -421,4 +422,22 @@ export interface SyncMonitor {
   fails_24h: number;
   last_fail: { message: string | null; created_at: string | null } | null;
   timeout_min: number;
+}
+
+export interface SyncFileItem {
+  id: number;
+  case_no: string;
+  title: string;
+  file_name: string;
+  file_category: string;
+  upload_status: number;
+  file_path: string;
+  created_at: string | null;
+}
+
+export interface SyncFilesResult {
+  items: SyncFileItem[];
+  total: number;
+  uploaded: number;
+  pending: number;
 }

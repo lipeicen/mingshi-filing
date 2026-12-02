@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { api, type SyncRun, type SyncPushLog, type SyncStatus, type SyncMonitor } from '@/lib/api';
+import { api, type SyncRun, type SyncPushLog, type SyncStatus, type SyncMonitor, type SyncFilesResult } from '@/lib/api';
 
 function fmtSize(bytes: number) {
   if (bytes >= 2 ** 30) return `${(bytes / 2 ** 30).toFixed(2)} GB`;
@@ -19,6 +19,8 @@ export default function Sync() {
   const [runs, setRuns] = useState<SyncRun[]>([]);
   const [pushLogs, setPushLogs] = useState<SyncPushLog[]>([]);
   const [monitor, setMonitor] = useState<SyncMonitor | null>(null);
+  const [files, setFiles] = useState<SyncFilesResult | null>(null);
+  const [fileFilter, setFileFilter] = useState<number | undefined>(undefined);
   const [pct, setPct] = useState<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -29,7 +31,8 @@ export default function Sync() {
     api.syncRuns().then((r) => setRuns(r.items)).catch(() => { /* 忽略 */ });
     api.syncPushLogs().then((r) => setPushLogs(r.items)).catch(() => { /* 忽略 */ });
     api.syncMonitor().then(setMonitor).catch(() => { /* 忽略 */ });
-  }, []);
+    api.syncFiles(fileFilter).then(setFiles).catch(() => { /* 忽略 */ });
+  }, [fileFilter]);
 
   useEffect(() => {
     load();
@@ -254,6 +257,61 @@ export default function Sync() {
               ))}
             </TableBody>
           </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
+          <CardTitle className="text-base">
+            同步材料文件清单
+            {files && (
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                共 {files.total} 个 · 已传 {files.uploaded} · 待传 {files.pending}
+              </span>
+            )}
+          </CardTitle>
+          <div className="flex items-center gap-2">
+            {([['全部', undefined], ['已传', 1], ['待传', 0]] as const).map(([label, v]) => (
+              <Button key={label} variant={fileFilter === v ? 'default' : 'outline'} size="sm"
+                      onClick={() => setFileFilter(v)}>
+                {label}
+              </Button>
+            ))}
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>案号</TableHead>
+                <TableHead>材料名称</TableHead>
+                <TableHead>分类</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>入库时间</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(!files || files.items.length === 0) && (
+                <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">暂无同步材料</TableCell></TableRow>
+              )}
+              {files?.items.map((f) => (
+                <TableRow key={f.id}>
+                  <TableCell className="whitespace-nowrap">{f.case_no}</TableCell>
+                  <TableCell>{f.title || f.file_name}</TableCell>
+                  <TableCell><Badge variant="outline">{f.file_category}</Badge></TableCell>
+                  <TableCell>
+                    {f.upload_status === 1
+                      ? <Badge className="bg-[hsl(140,60%,38%)]">已传</Badge>
+                      : <Badge variant="secondary">待传</Badge>}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">{f.created_at ?? '—'}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {files && files.items.length >= 500 && (
+            <p className="mt-2 text-xs text-muted-foreground">仅显示最近 500 条，完整数据请在案件详情页查看</p>
+          )}
         </CardContent>
       </Card>
 
