@@ -36,6 +36,9 @@ BQT_TEXT = {
     '3': '待交费', '4': '待出函', '5': '已出函', '7': '已撤销',
     '11': '变更待审核', '12': '变更后待出函', '8': '退保中', '9': '已退保',
 }
+# 保全类别/类型（前端 typeBqlb/typeBqlx）
+BQLB_TEXT = {'1': '诉前保全', '2': '诉讼保全', '3': '仲裁保全', '4': '执行前保全'}
+BQLX_TEXT = {'1': '财产保全', '2': '证据保全', '3': '行为保全'}
 
 BQ_OAUTH_CODE_URL = 'https://zxfw.court.gov.cn/yzw/yzw-zxfw-yhfw/api/v1/oauth/code'
 BQ_AUTH_URL = 'https://baoquan.court.gov.cn/wsbq/account/api/account/getauthorization'
@@ -74,12 +77,18 @@ def fetch_preserves(ctx, zxfw_auth):
         lst = ((body or {}).get('data') or {}).get('list') or []
         for it in lst:
             zt = str(it.get('cBqzt') or '')
+            bqlb = str(it.get('cBqlb') or '')
+            bqlx = str(it.get('cBqlx') or '')
             items.append({
                 'platform_id': it.get('cId'),
                 'sqbh': it.get('cSqbh') or '',
                 'fymc': it.get('cSqdyfymc') or '',
                 'sqrxm': it.get('cSqrxm') or '',
                 'dsrxm': it.get('cDsrxm') or '',
+                'bqlb': bqlb,
+                'bqlb_text': BQLB_TEXT.get(bqlb, bqlb),
+                'bqlx': bqlx,
+                'bqlx_text': BQLX_TEXT.get(bqlx, bqlx),
                 'bqje': it.get('nSqbqje'),
                 'bqah': it.get('cBqah') or '',
                 'cjsj': it.get('dtCreatetime') or '',

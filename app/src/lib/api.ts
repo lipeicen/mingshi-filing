@@ -37,6 +37,10 @@ export interface PlatformPreserveItem {
   fymc: string;
   sqrxm: string;
   dsrxm: string;
+  bqlb: string;
+  bqlb_text: string;
+  bqlx: string;
+  bqlx_text: string;
   bqje: number | null;
   bqah: string;
   cjsj: string;

@@ -184,6 +184,8 @@ export default function PlatformStatus() {
             <TableHeader>
               <TableRow>
                 <TableHead>申请编号</TableHead>
+                <TableHead>类别</TableHead>
+                <TableHead>类型</TableHead>
                 <TableHead>申请法院</TableHead>
                 <TableHead>申请人</TableHead>
                 <TableHead>被申请人</TableHead>
@@ -196,13 +198,15 @@ export default function PlatformStatus() {
             </TableHeader>
             <TableBody>
               {preserveItems.length === 0 && (
-                <TableRow><TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
+                <TableRow><TableCell colSpan={11} className="py-10 text-center text-muted-foreground">
                   {last ? '该账号在平台「我的立案-保全」中暂无记录' : '尚未同步'}
                 </TableCell></TableRow>
               )}
               {preserveItems.map((it, i) => (
                 <TableRow key={`${it.platform_id}-${i}`}>
                   <TableCell className="tnum">{it.sqbh || '-'}</TableCell>
+                  <TableCell>{it.bqlb_text || '-'}</TableCell>
+                  <TableCell>{it.bqlx_text || '-'}</TableCell>
                   <TableCell>{it.fymc}</TableCell>
                   <TableCell>{it.sqrxm || '-'}</TableCell>
                   <TableCell>{it.dsrxm || '-'}</TableCell>
