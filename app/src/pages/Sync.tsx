@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { DatabaseZap, FileUp, RefreshCw, Loader2, CheckCircle2, XCircle, HeartPulse } from 'lucide-react';
 import { openCaseFile } from '@/lib/api';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
@@ -22,6 +23,7 @@ export default function Sync() {
   const [monitor, setMonitor] = useState<SyncMonitor | null>(null);
   const [files, setFiles] = useState<SyncFilesResult | null>(null);
   const [fileFilter, setFileFilter] = useState<number | undefined>(undefined);
+  const [caseNoQ, setCaseNoQ] = useState('');
   const [pct, setPct] = useState<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -32,8 +34,8 @@ export default function Sync() {
     api.syncRuns().then((r) => setRuns(r.items)).catch(() => { /* 忽略 */ });
     api.syncPushLogs().then((r) => setPushLogs(r.items)).catch(() => { /* 忽略 */ });
     api.syncMonitor().then(setMonitor).catch(() => { /* 忽略 */ });
-    api.syncFiles(fileFilter).then(setFiles).catch(() => { /* 忽略 */ });
-  }, [fileFilter]);
+    api.syncFiles(fileFilter, caseNoQ).then(setFiles).catch(() => { /* 忽略 */ });
+  }, [fileFilter, caseNoQ]);
 
   useEffect(() => {
     load();
@@ -272,6 +274,12 @@ export default function Sync() {
             )}
           </CardTitle>
           <div className="flex items-center gap-2">
+            <Input
+              placeholder="按案号筛选，如 第0004号"
+              value={caseNoQ}
+              onChange={(e) => setCaseNoQ(e.target.value)}
+              className="h-8 w-52 text-sm"
+            />
             {([['全部', undefined], ['已传', 1], ['待传', 0]] as const).map(([label, v]) => (
               <Button key={label} variant={fileFilter === v ? 'default' : 'outline'} size="sm"
                       onClick={() => setFileFilter(v)}>

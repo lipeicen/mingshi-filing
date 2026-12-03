@@ -388,7 +388,13 @@ export const api = {
   syncRuns: () => req<{ items: SyncRun[] }>('/sync/runs'),
   syncPushLogs: () => req<{ items: SyncPushLog[] }>('/sync/push/logs'),
   syncMonitor: () => req<SyncMonitor>('/sync/monitor'),
-  syncFiles: (status?: number) => req<SyncFilesResult>(`/sync/files${status === undefined ? '' : `?status=${status}`}`),
+  syncFiles: (status?: number, caseNo?: string) => {
+    const q = new URLSearchParams();
+    if (status !== undefined) q.set('status', String(status));
+    if (caseNo) q.set('case_no', caseNo);
+    const qs = q.toString();
+    return req<SyncFilesResult>(`/sync/files${qs ? `?${qs}` : ''}`);
+  },
 };
 
 export interface SyncStatus {

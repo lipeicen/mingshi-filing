@@ -2172,8 +2172,8 @@ def download_case_file(file_id: int, admin: dict = Depends(current_admin)):
 
 
 @app.get('/api/sync/files')
-def sync_files(status: int | None = None, admin: dict = Depends(current_admin)):
-    """合权同步材料文件清单（含本体是否已到位的状态）"""
+def sync_files(status: int | None = None, case_no: str = '', admin: dict = Depends(current_admin)):
+    """合权同步材料文件清单（含本体是否已到位的状态，可按案号模糊筛选）"""
     try:
         with db() as conn, conn.cursor() as cur:
             where = "WHERE c.case_source='合权系统'"
@@ -2181,14 +2181,17 @@ def sync_files(status: int | None = None, admin: dict = Depends(current_admin)):
             if status is not None:
                 where += ' AND f.upload_status=%s'
                 params.append(status)
+            if case_no.strip():
+                where += ' AND c.case_no LIKE %s'
+                params.append(f'%{case_no.strip()}%')
             cur.execute(f'''SELECT f.id, c.case_no, f.title, f.file_name, f.file_category,
                                    f.upload_status, f.file_path, f.created_at
                             FROM case_files f JOIN cases c ON c.id = f.case_id
                             {where} ORDER BY f.upload_status DESC, f.id DESC LIMIT 500''', params)
             rows = cur.fetchall()
-            cur.execute('''SELECT f.upload_status s, COUNT(*) c FROM case_files f
+            cur.execute(f'''SELECT f.upload_status s, COUNT(*) c FROM case_files f
                            JOIN cases c ON c.id = f.case_id
-                           WHERE c.case_source='合权系统' GROUP BY f.upload_status''')
+                           {where} GROUP BY f.upload_status''', params)
             stat = {r['s']: r['c'] for r in cur.fetchall()}
         for r in rows:
             if r.get('created_at'):
