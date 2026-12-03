@@ -1805,23 +1805,8 @@ def apply_platform_status(result: dict) -> dict:
             'status_changed': updated, 'matched_case_nos': matched_nos}
 
 
-@app.post('/api/cases/refresh-platform-status')
-def refresh_platform_status(admin: dict = Depends(current_admin)):
-    if not admin.get('bound_court_user_id'):
-        raise HTTPException(400, '请先在「账号管理」页绑定一个法院账号')
-    with platform_lock:
-        if platform_refresh['running']:
-            raise HTTPException(409, '平台状态同步进行中，请稍候')
-        platform_refresh['running'] = True
-    with db() as conn, conn.cursor() as cur:
-        cur.execute('SELECT username, password, is_active FROM system_users WHERE id=%s',
-                    (admin['bound_court_user_id'],))
-        acc = cur.fetchone()
-    if not acc or not acc['is_active']:
-        with platform_lock:
-            platform_refresh['running'] = False
-        raise HTTPException(400, '绑定的法院账号已停用，请重新绑定')
-
+def _launch_platform_sync(acc: dict):
+    """启动一次平台「我的立案」状态抓取（子进程 + 监视线程回写）。调用方需先置 running=True。"""
     out_path = RUN_LOG_DIR / f'platform_status_{datetime.now():%Y%m%d_%H%M%S}.json'
     log_path = RUN_LOG_DIR / f'platform_status_{datetime.now():%Y%m%d_%H%M%S}.log'
     env = dict(os.environ)
@@ -1859,7 +1844,85 @@ def refresh_platform_status(admin: dict = Depends(current_admin)):
             }
 
     threading.Thread(target=watch, daemon=True).start()
+
+
+@app.post('/api/cases/refresh-platform-status')
+def refresh_platform_status(admin: dict = Depends(current_admin)):
+    if not admin.get('bound_court_user_id'):
+        raise HTTPException(400, '请先在「账号管理」页绑定一个法院账号')
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('SELECT username, password, is_active FROM system_users WHERE id=%s',
+                    (admin['bound_court_user_id'],))
+        acc = cur.fetchone()
+    if not acc or not acc['is_active']:
+        raise HTTPException(400, '绑定的法院账号已停用，请重新绑定')
+    with platform_lock:
+        if platform_refresh['running']:
+            raise HTTPException(409, '平台状态同步进行中，请稍候')
+        platform_refresh['running'] = True
+    try:
+        _launch_platform_sync(acc)
+    except Exception as e:
+        with platform_lock:
+            platform_refresh['running'] = False
+        raise HTTPException(500, f'启动同步失败: {e}')
     return {'ok': True}
+
+
+# ---- 每日自动同步（默认每天 08:17，可用 .env 的 PLATFORM_SYNC_TIME / PLATFORM_SYNC_DAILY 调整）----
+PLATFORM_SYNC_DAILY = ENV.get('PLATFORM_SYNC_DAILY', 'true').lower() == 'true'
+PLATFORM_SYNC_TIME = ENV.get('PLATFORM_SYNC_TIME', '08:17')
+
+
+def _pick_sync_account():
+    """每日自动同步用账号：优先任一管理员绑定的法院账号，兜底第一个启用的法院账号"""
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('''SELECT u.username, u.password FROM admin_users a
+                       JOIN system_users u ON a.bound_court_user_id = u.id
+                       WHERE u.is_active = 1 ORDER BY a.id LIMIT 1''')
+        acc = cur.fetchone()
+        if not acc:
+            cur.execute('SELECT username, password FROM system_users WHERE is_active=1 ORDER BY id LIMIT 1')
+            acc = cur.fetchone()
+    return acc
+
+
+def _platform_daily_loop():
+    from datetime import timedelta
+    while True:
+        try:
+            hh, mm = (int(x) for x in PLATFORM_SYNC_TIME.split(':'))
+            now = datetime.now()
+            nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if nxt <= now:
+                nxt += timedelta(days=1)
+            wait = (nxt - now).total_seconds()
+            print(f'[platform-sync] 下次自动同步: {nxt:%Y-%m-%d %H:%M}')
+            time.sleep(wait)
+            if not PLATFORM_SYNC_DAILY:
+                continue
+            acc = _pick_sync_account()
+            if not acc:
+                print('[platform-sync] 无可用法院账号，跳过本次')
+                continue
+            with platform_lock:
+                if platform_refresh['running']:
+                    print('[platform-sync] 已有同步在进行，跳过本次')
+                    continue
+                platform_refresh['running'] = True
+            print(f'[platform-sync] 每日自动同步启动（账号 {mask_account(acc["username"])}）')
+            try:
+                _launch_platform_sync(acc)
+            except Exception as e:
+                with platform_lock:
+                    platform_refresh['running'] = False
+                print(f'[platform-sync] 启动失败: {e}')
+        except Exception as e:
+            print(f'[platform-sync] 调度异常: {e}')
+            time.sleep(300)
+
+
+threading.Thread(target=_platform_daily_loop, daemon=True).start()
 
 
 # ---------------- 合权系统备份同步（上传接口方式） ----------------

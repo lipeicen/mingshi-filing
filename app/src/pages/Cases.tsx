@@ -123,7 +123,7 @@ export default function Cases() {
         <h1 className="text-xl font-semibold">案件管理</h1>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={refreshPlatform} disabled={platformRunning}
-                  title="登录人民法院在线服务平台，抓取「我的立案」最新状态并回写">
+                  title="登录人民法院在线服务平台，抓取「我的立案」最新状态并回写（后台每天 08:17 也会自动同步一次）">
             <CloudDownload className={`mr-1.5 h-3.5 w-3.5 ${platformRunning ? 'animate-pulse' : ''}`} />
             {platformRunning ? '同步平台状态中…' : '同步平台状态'}
           </Button>
