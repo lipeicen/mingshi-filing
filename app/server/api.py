@@ -1781,11 +1781,14 @@ def _norm_name(s: str) -> str:
 
 
 def apply_platform_status(result: dict) -> dict:
-    """把平台列表按案件名称（去空白）匹配到 cases，回写状态。返回匹配统计。"""
+    """把平台列表匹配回写：立案按案件名称（去空白）匹配 cases；保全按 法院+申请人+被申请人+金额 匹配 preserve_cases。"""
     items = result.get('items') or []
+    preserve_items = result.get('preserve_items') or []
     with db() as conn, conn.cursor() as cur:
         cur.execute('SELECT id, case_no, case_name, status FROM cases')
         rows = cur.fetchall()
+        cur.execute('SELECT id, case_no, applicant_name, respondent_name, court_name, preserve_amount FROM preserve_cases')
+        p_rows = cur.fetchall()
     by_name: dict[str, list] = {}
     for r in rows:
         by_name.setdefault(_norm_name(r['case_name']), []).append(r)
@@ -1808,9 +1811,36 @@ def apply_platform_status(result: dict) -> dict:
                 else:
                     cur.execute('UPDATE cases SET filing_status=%s WHERE id=%s',
                                 (it.get('zt_text', ''), row['id']))
+        # 保全：只回写 filing_status 平台原文，不动数值状态（保全页仅 0/1 语义）
+        p_matched = 0
+        p_matched_nos = []
+        for it in preserve_items:
+            fy = _norm_name(it.get('fymc', ''))
+            sqr = _norm_name(it.get('sqrxm', ''))
+            dsr = _norm_name(it.get('dsrxm', ''))
+            je = it.get('bqje')
+            for row in p_rows:
+                if fy and _norm_name(row['court_name']) != fy:
+                    continue
+                if sqr and _norm_name(row['applicant_name']) != sqr:
+                    continue
+                if dsr and _norm_name(row['respondent_name']) != dsr:
+                    continue
+                if je not in (None, '') and row['preserve_amount'] is not None:
+                    try:
+                        if abs(float(row['preserve_amount']) - float(je)) > 0.01:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                p_matched += 1
+                p_matched_nos.append(row['case_no'])
+                cur.execute('UPDATE preserve_cases SET filing_status=%s WHERE id=%s',
+                            (it.get('zt_text', ''), row['id']))
         conn.commit()
     return {'platform_total': len(items), 'matched': matched,
-            'status_changed': updated, 'matched_case_nos': matched_nos}
+            'status_changed': updated, 'matched_case_nos': matched_nos,
+            'preserve_total': len(preserve_items), 'preserve_matched': p_matched,
+            'preserve_matched_case_nos': p_matched_nos}
 
 
 def _launch_platform_sync(acc: dict):
@@ -1831,6 +1861,7 @@ def _launch_platform_sync(acc: dict):
         logf.close()
         summary = None
         items = []
+        preserve_items = []
         try:
             if rc == 0 and out_path.exists():
                 result = json.loads(out_path.read_text(encoding='utf-8'))
@@ -1838,6 +1869,7 @@ def _launch_platform_sync(acc: dict):
                     summary = apply_platform_status(result)
                     summary['fetched_at'] = result.get('fetched_at')
                     items = result.get('items') or []
+                    preserve_items = result.get('preserve_items') or []
                 else:
                     summary = {'error': result.get('error', '抓取失败')}
             else:
@@ -1851,6 +1883,7 @@ def _launch_platform_sync(acc: dict):
                 'finished_at': datetime.now().isoformat(timespec='seconds'),
                 'court_account': mask_account(acc['username']),
                 'items': items,
+                'preserve_items': preserve_items,
                 **(summary or {}),
             }
             try:

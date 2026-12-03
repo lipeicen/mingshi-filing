@@ -28,7 +28,71 @@ ZT_TEXT = {
     '11800007-5': '不予立案', '11800007-6': '待补充材料', '11800007-500': '提交失败',
     '11800007-101': '申请失效', '11800007-31': '待补正',
 }
-AJLB_LIST = ['sp', 'zx', 'pc', 'tj']  # 保全/信访是独立子系统，不在此接口
+AJLB_LIST = ['sp', 'zx', 'pc', 'tj']  # 审判/执行/破产/调解；保全是独立子系统（见 fetch_preserves）
+
+# 保全状态码表（codetype=206000）
+BQT_TEXT = {
+    '1': '待提交', '2': '待审核', '13': '审核退回', '6': '审核不通过',
+    '3': '待交费', '4': '待出函', '5': '已出函', '7': '已撤销',
+    '11': '变更待审核', '12': '变更后待出函', '8': '退保中', '9': '已退保',
+}
+
+BQ_OAUTH_CODE_URL = 'https://zxfw.court.gov.cn/yzw/yzw-zxfw-yhfw/api/v1/oauth/code'
+BQ_AUTH_URL = 'https://baoquan.court.gov.cn/wsbq/account/api/account/getauthorization'
+BQ_MYLA_URL = 'https://baoquan.court.gov.cn/wsbq/ssbq/api/bqyzw/myla'
+
+
+def fetch_preserves(ctx, zxfw_auth):
+    """抓取「我的立案-保全」列表（baoquan 子系统）。
+    流程: POST oauth/code -> getauthorization 换 JWT -> myla 翻页（Bearer 头）。"""
+    req = ctx.request
+    try:
+        b1 = req.post(BQ_OAUTH_CODE_URL, headers={'authorization': zxfw_auth}).json()
+        code = (b1 or {}).get('data')
+        if not code:
+            print('保全: oauth/code 未返回 code:', str(b1)[:150])
+            return []
+        b2 = req.get(f'{BQ_AUTH_URL}?code={code}&type=yzw&state=200&time={int(time.time()*1000)}').json()
+        jwt_token = ((b2 or {}).get('data') or {}).get('token')
+        if not jwt_token:
+            print('保全: getauthorization 未返回 token:', str(b2)[:150])
+            return []
+    except Exception as e:
+        print('保全: 换 token 失败:', e)
+        return []
+
+    items = []
+    page_no = 1
+    while True:
+        try:
+            r = req.get(f'{BQ_MYLA_URL}?time={int(time.time()*1000)}&rows=50&page={page_no}'
+                        f'&selectValue=&searchValue=&ly=', headers={'Bearer': jwt_token})
+            body = r.json()
+        except Exception as e:
+            print(f'保全: myla page={page_no} 异常: {e}')
+            break
+        lst = ((body or {}).get('data') or {}).get('list') or []
+        for it in lst:
+            zt = str(it.get('cBqzt') or '')
+            items.append({
+                'platform_id': it.get('cId'),
+                'sqbh': it.get('cSqbh') or '',
+                'fymc': it.get('cSqdyfymc') or '',
+                'sqrxm': it.get('cSqrxm') or '',
+                'dsrxm': it.get('cDsrxm') or '',
+                'bqje': it.get('nSqbqje'),
+                'bqah': it.get('cBqah') or '',
+                'cjsj': it.get('dtCreatetime') or '',
+                'larq': it.get('dtLarq') or '',
+                'zt': zt,
+                'zt_text': BQT_TEXT.get(zt, zt),
+                'shyj': it.get('cShyj') or '',
+            })
+        if len(lst) < 50:
+            break
+        page_no += 1
+        time.sleep(0.5)
+    return items
 
 
 def main():
@@ -103,13 +167,21 @@ def main():
             time.sleep(0.5)
 
         try:
+            preserve_items = fetch_preserves(ctx, auth_header['authorization'])
+        except Exception as e:
+            print(f'保全列表抓取失败（不影响立案列表）: {e}')
+            preserve_items = []
+        print(f'保全列表: {len(preserve_items)} 条')
+
+        try:
             ctx.storage_state(path=tff.STATE_PATH)
         except Exception:
             pass
         browser.close()
 
     result = {'ok': True, 'fetched_at': time.strftime('%Y-%m-%d %H:%M:%S'),
-              'total': len(items), 'items': items}
+              'total': len(items), 'items': items,
+              'preserve_total': len(preserve_items), 'preserve_items': preserve_items}
     json.dump(result, open(out_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(f'OK total={len(items)} -> {out_path}')
 

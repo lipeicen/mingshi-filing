@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { api, type PlatformFilingItem } from '@/lib/api';
+import { api, type PlatformFilingItem, type PlatformPreserveItem } from '@/lib/api';
 
 type PlatformLast = Awaited<ReturnType<typeof api.platformStatus>>['last'];
 
@@ -16,12 +16,20 @@ const AJLB_LABEL: Record<string, string> = {
 const ZT_BADGE: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   已立案: 'secondary',
   审核通过: 'secondary',
+  已出函: 'secondary',
   待审核: 'default',
   待补充材料: 'default',
   待补正: 'default',
+  待交费: 'default',
+  待出函: 'default',
+  变更待审核: 'default',
+  变更后待出函: 'default',
   审核不通过: 'destructive',
+  审核退回: 'destructive',
   不予立案: 'destructive',
   提交失败: 'destructive',
+  已撤销: 'outline',
+  已退保: 'outline',
 };
 
 export default function PlatformStatus() {
@@ -45,7 +53,7 @@ export default function PlatformStatus() {
           if (r.last?.error) {
             toast.error(`同步失败：${r.last.error}`);
           } else if (r.last) {
-            toast.success(`同步完成：平台 ${r.last.platform_total ?? 0} 条，匹配 ${r.last.matched ?? 0} 案，状态变更 ${r.last.status_changed ?? 0} 案`);
+            toast.success(`同步完成：立案 ${r.last.platform_total ?? 0} 条、保全 ${r.last.preserve_total ?? 0} 条，匹配 ${r.last.matched ?? 0} 案`);
           }
         }
       } catch { /* 忽略轮询错误 */ }
@@ -64,6 +72,7 @@ export default function PlatformStatus() {
   };
 
   const items: PlatformFilingItem[] = last?.items ?? [];
+  const preserveItems: PlatformPreserveItem[] = last?.preserve_items ?? [];
 
   return (
     <div className="space-y-4">
@@ -84,7 +93,8 @@ export default function PlatformStatus() {
           {!last && !running && (
             <p className="text-muted-foreground">
               还没有同步记录。点击右上角「立即同步」，系统会用绑定的法院账号登录
-              zxfw.court.gov.cn，抓取「我的立案」列表并回写案件状态。后台每天 08:17 也会自动同步一次。
+              zxfw.court.gov.cn，抓取「我的立案」（含审判/执行/破产/调解和独立的保全子系统）列表并回写案件状态。
+              后台每天 08:17 也会自动同步一次。
             </p>
           )}
           {running && (
@@ -104,8 +114,9 @@ export default function PlatformStatus() {
               {last.court_account && <span className="text-muted-foreground">账号：{last.court_account}</span>}
               {!last.error && (
                 <>
-                  <span className="text-muted-foreground">平台记录：{last.platform_total ?? 0} 条</span>
-                  <span className="text-muted-foreground">匹配本系统：{last.matched ?? 0} 案</span>
+                  <span className="text-muted-foreground">立案记录：{last.platform_total ?? 0} 条</span>
+                  <span className="text-muted-foreground">保全记录：{last.preserve_total ?? 0} 条</span>
+                  <span className="text-muted-foreground">匹配本系统：{(last.matched ?? 0) + (last.preserve_matched ?? 0)} 案</span>
                   <span className="text-muted-foreground">状态变更：{last.status_changed ?? 0} 案</span>
                 </>
               )}
@@ -164,9 +175,61 @@ export default function PlatformStatus() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">平台「我的立案 - 保全」记录</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>申请编号</TableHead>
+                <TableHead>申请法院</TableHead>
+                <TableHead>申请人</TableHead>
+                <TableHead>被申请人</TableHead>
+                <TableHead>保全金额</TableHead>
+                <TableHead>保全案号</TableHead>
+                <TableHead>申请日期</TableHead>
+                <TableHead>平台状态</TableHead>
+                <TableHead>审核意见</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {preserveItems.length === 0 && (
+                <TableRow><TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
+                  {last ? '该账号在平台「我的立案-保全」中暂无记录' : '尚未同步'}
+                </TableCell></TableRow>
+              )}
+              {preserveItems.map((it, i) => (
+                <TableRow key={`${it.platform_id}-${i}`}>
+                  <TableCell className="tnum">{it.sqbh || '-'}</TableCell>
+                  <TableCell>{it.fymc}</TableCell>
+                  <TableCell>{it.sqrxm || '-'}</TableCell>
+                  <TableCell>{it.dsrxm || '-'}</TableCell>
+                  <TableCell className="tnum">
+                    {it.bqje != null && it.bqje !== 0
+                      ? `${Number(it.bqje).toLocaleString('zh-CN')} 元`
+                      : '-'}
+                  </TableCell>
+                  <TableCell className="tnum">{it.bqah || '-'}</TableCell>
+                  <TableCell className="tnum">{it.cjsj?.slice(0, 10)}</TableCell>
+                  <TableCell>
+                    <Badge variant={ZT_BADGE[it.zt_text] ?? 'outline'}>{it.zt_text || it.zt}</Badge>
+                  </TableCell>
+                  <TableCell className="max-w-48 truncate text-muted-foreground" title={it.shyj}>
+                    {it.shyj || '-'}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
       <p className="text-xs text-muted-foreground">
-        说明：平台记录按「案件名称」与本系统案件匹配，匹配成功后回写案件状态和「平台立案状态」列；
-        平台状态映射：已立案→已立案，审核不通过/不予立案/提交失败→已驳回，待审核/审核通过/待补充材料等→已提交。
+        说明：立案记录按「案件名称」与本系统案件匹配，保全记录按「法院+申请人+被申请人+金额」与本系统保全案件匹配；
+        匹配成功后回写「平台立案状态」列。立案状态映射：已立案→已立案，审核不通过/不予立案/提交失败→已驳回，
+        待审核/审核通过/待补充材料等→已提交；保全只回写平台状态原文，不改变保全案件的处理状态。
       </p>
     </div>
   );
