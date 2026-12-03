@@ -46,8 +46,9 @@ for i in $(seq 1 30); do
     echo "$R" | python -c "
 import sys, json
 d = json.load(sys.stdin)
-print('platform_total =', d.get('platform_total'), '| matched =', d.get('matched'), '| updated =', d.get('updated'))
-for it in (d.get('items') or [])[:20]:
+last = d.get('last') or {}
+print('platform_total =', last.get('platform_total'), '| matched =', last.get('matched'), '| status_changed =', last.get('status_changed'))
+for it in (last.get('items') or [])[:20]:
     print(' ', it.get('fymc'), it.get('zt'), (it.get('ajmc') or '(无名称)'))
 "
     break
