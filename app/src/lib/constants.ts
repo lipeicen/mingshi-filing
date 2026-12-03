@@ -15,6 +15,7 @@ export const CASE_STATUS = [
   { value: 0, label: '待立案' },
   { value: 1, label: '已提交' },
   { value: 2, label: '已驳回' },
+  { value: 3, label: '已立案' },
   { value: 9, label: '无需处理' },
 ];
 
@@ -22,6 +23,7 @@ export const CASE_STATUS_BADGE: Record<number, 'default' | 'secondary' | 'destru
   0: 'default',
   1: 'secondary',
   2: 'destructive',
+  3: 'secondary',
   9: 'outline',
 };
 

@@ -13,6 +13,7 @@ export interface CaseRow {
   respondent_name: string;
   status: number;
   status_label: string;
+  filing_status: string | null;
   created_at: string;
 }
 
@@ -286,6 +287,22 @@ export const api = {
   runLog: (id: string, offset: number) =>
     req<{ offset: number; text: string; status: string }>(`/filing/runs/${id}/log?offset=${offset}`),
   cancelRun: (id: string) => req<{ ok: boolean }>(`/filing/runs/${id}/cancel`, { method: 'POST' }),
+  // 平台「我的立案」状态同步
+  refreshPlatformStatus: () =>
+    req<{ ok: boolean }>('/cases/refresh-platform-status', { method: 'POST' }),
+  platformStatus: () =>
+    req<{
+      running: boolean;
+      last: {
+        finished_at: string;
+        court_account?: string;
+        platform_total?: number;
+        matched?: number;
+        status_changed?: number;
+        fetched_at?: string;
+        error?: string;
+      } | null;
+    }>('/cases/platform-status'),
   // 认证与账号
   login: (username: string, password: string) =>
     req<{ ok: boolean; token: string; admin: AdminInfo }>('/auth/login', {

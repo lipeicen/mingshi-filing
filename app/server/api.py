@@ -64,7 +64,7 @@ DB_CONF = dict(
     cursorclass=pymysql.cursors.DictCursor,
 )
 
-STATUS_LABEL = {0: '待立案', 1: '已提交', 2: '已驳回', 9: '无需处理'}
+STATUS_LABEL = {0: '待立案', 1: '已提交', 2: '已驳回', 3: '已立案', 9: '无需处理'}
 
 
 def db():
@@ -609,7 +609,7 @@ def list_cases(status: int | None = None, q: str = '', page: int = 1, size: int 
         total = cur.fetchone()['n']
         cur.execute(f'''SELECT id, case_no, case_type, court_name, court_province, case_reason,
                         claim_amount, applicant_name, applicant_nature, respondent_name,
-                        status, created_at
+                        status, filing_status, created_at
                         FROM cases {wsql} ORDER BY id DESC LIMIT %s OFFSET %s''',
                     args + [size, (page - 1) * size])
         rows = cur.fetchall()
@@ -1311,6 +1311,13 @@ async def batch_upload_preserve_files(file: UploadFile = File(...)):
     return {'ok': True, 'results': results, 'skipped': skipped, 'total': total}
 
 
+@app.get('/api/cases/platform-status')
+def get_platform_status():
+    """须注册在 /api/cases/{case_id} 之前，否则被 int 路由抢占"""
+    with platform_lock:
+        return {'running': platform_refresh['running'], 'last': platform_refresh['last']}
+
+
 @app.get('/api/cases/template')
 def download_template():
     """Excel 导入模板下载（须注册在 /api/cases/{case_id} 之前）"""
@@ -1743,6 +1750,116 @@ def start_preserve_run(body: RunRequest, admin: dict = Depends(current_admin)):
 
     threading.Thread(target=watch, daemon=True).start()
     return {'ok': True, 'run_id': run_id, 'case_nos': case_nos}
+
+
+# ---------------- 平台「我的立案」状态同步 ----------------
+# 用绑定的法院账号登录 zxfw.court.gov.cn，抓取「我的立案」列表接口
+# （extracted/my_filings_status.py），按案件名称匹配回写 cases.status / filing_status。
+
+# 平台状态码 → 本系统 cases.status
+PLATFORM_ZT_STATUS = {
+    '11800007-3': 2, '11800007-5': 2, '11800007-500': 2,   # 审核不通过/不予立案/提交失败 → 已驳回
+    '11800007-4': 3,                                       # 已立案
+    '11800007-1': 1, '11800007-2': 1, '11800007-6': 1,
+    '11800007-31': 1, '11800007-255': 1,                   # 审核流程中 → 已提交
+    # 11800007-100 平台草稿/101 申请失效：只更新 filing_status 文本，不动 status
+}
+platform_refresh: dict = {'running': False, 'last': None}
+platform_lock = threading.Lock()
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r'\s+', '', s or '')
+
+
+def apply_platform_status(result: dict) -> dict:
+    """把平台列表按案件名称（去空白）匹配到 cases，回写状态。返回匹配统计。"""
+    items = result.get('items') or []
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('SELECT id, case_no, case_name, status FROM cases')
+        rows = cur.fetchall()
+    by_name: dict[str, list] = {}
+    for r in rows:
+        by_name.setdefault(_norm_name(r['case_name']), []).append(r)
+    matched = updated = 0
+    matched_nos = []
+    with db() as conn, conn.cursor() as cur:
+        for it in items:
+            key = _norm_name(it.get('ajmc', ''))
+            if not key or key not in by_name:
+                continue
+            matched += 1
+            for row in by_name[key]:
+                matched_nos.append(row['case_no'])
+                new_status = PLATFORM_ZT_STATUS.get(str(it.get('zt', '')))
+                if new_status is not None:
+                    cur.execute('UPDATE cases SET status=%s, filing_status=%s WHERE id=%s',
+                                (new_status, it.get('zt_text', ''), row['id']))
+                    if row['status'] != new_status:
+                        updated += 1
+                else:
+                    cur.execute('UPDATE cases SET filing_status=%s WHERE id=%s',
+                                (it.get('zt_text', ''), row['id']))
+        conn.commit()
+    return {'platform_total': len(items), 'matched': matched,
+            'status_changed': updated, 'matched_case_nos': matched_nos}
+
+
+@app.post('/api/cases/refresh-platform-status')
+def refresh_platform_status(admin: dict = Depends(current_admin)):
+    if not admin.get('bound_court_user_id'):
+        raise HTTPException(400, '请先在「账号管理」页绑定一个法院账号')
+    with platform_lock:
+        if platform_refresh['running']:
+            raise HTTPException(409, '平台状态同步进行中，请稍候')
+        platform_refresh['running'] = True
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('SELECT username, password, is_active FROM system_users WHERE id=%s',
+                    (admin['bound_court_user_id'],))
+        acc = cur.fetchone()
+    if not acc or not acc['is_active']:
+        with platform_lock:
+            platform_refresh['running'] = False
+        raise HTTPException(400, '绑定的法院账号已停用，请重新绑定')
+
+    out_path = RUN_LOG_DIR / f'platform_status_{datetime.now():%Y%m%d_%H%M%S}.json'
+    log_path = RUN_LOG_DIR / f'platform_status_{datetime.now():%Y%m%d_%H%M%S}.log'
+    env = dict(os.environ)
+    env['PYTHONIOENCODING'] = 'utf-8'
+    env['BEIJING_COURT_USERNAME'] = acc['username']
+    env['BEIJING_COURT_PASSWORD'] = acc['password']
+    logf = open(log_path, 'w', encoding='utf-8')
+    proc = subprocess.Popen(
+        [sys.executable, '-u', 'my_filings_status.py', '--out', str(out_path)],
+        cwd=str(TOOL_DIR), stdout=logf, stderr=subprocess.STDOUT, env=env)
+
+    def watch():
+        rc = proc.wait()
+        logf.close()
+        summary = None
+        try:
+            if rc == 0 and out_path.exists():
+                result = json.loads(out_path.read_text(encoding='utf-8'))
+                if result.get('ok'):
+                    summary = apply_platform_status(result)
+                    summary['fetched_at'] = result.get('fetched_at')
+                else:
+                    summary = {'error': result.get('error', '抓取失败')}
+            else:
+                tail = log_path.read_text(encoding='utf-8', errors='replace')[-500:]
+                summary = {'error': f'抓取进程退出码 {rc}: {tail}'}
+        except Exception as e:
+            summary = {'error': f'回写失败: {e}'}
+        with platform_lock:
+            platform_refresh['running'] = False
+            platform_refresh['last'] = {
+                'finished_at': datetime.now().isoformat(timespec='seconds'),
+                'court_account': mask_account(acc['username']),
+                **(summary or {}),
+            }
+
+    threading.Thread(target=watch, daemon=True).start()
+    return {'ok': True}
 
 
 # ---------------- 合权系统备份同步（上传接口方式） ----------------
