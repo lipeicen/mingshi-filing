@@ -17,6 +17,20 @@ export interface CaseRow {
   created_at: string;
 }
 
+export interface PlatformFilingItem {
+  platform_id: string;
+  ajlb: string;
+  ajmc: string;
+  cajlx: string;
+  fymc: string;
+  laay: string;
+  dsrMc: string;
+  tjsj: string;
+  zt: string;
+  zt_text: string;
+  shyj: string;
+}
+
 export interface Stats {
   total: number;
   by_status: Record<string, number>;
@@ -299,8 +313,10 @@ export const api = {
         platform_total?: number;
         matched?: number;
         status_changed?: number;
+        matched_case_nos?: string[];
         fetched_at?: string;
         error?: string;
+        items?: PlatformFilingItem[];
       } | null;
     }>('/cases/platform-status'),
   // 认证与账号

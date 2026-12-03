@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
-import { PlayCircle, Search, RefreshCw, CloudDownload } from 'lucide-react';
+import { PlayCircle, Search, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -27,9 +27,6 @@ export default function Cases() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [detail, setDetail] = useState<CaseDetail | null>(null);
   const [confirmRun, setConfirmRun] = useState(false);
-  type PlatformLast = Awaited<ReturnType<typeof api.platformStatus>>['last'];
-  const [platformRunning, setPlatformRunning] = useState(false);
-  const [platformLast, setPlatformLast] = useState<PlatformLast>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -40,43 +37,6 @@ export default function Cases() {
   }, [status, q, page]);
 
   useEffect(() => { load(); }, [load]);
-
-  // 进入页面时读取平台同步状态；运行中时轮询直到完成
-  useEffect(() => {
-    api.platformStatus()
-      .then((r) => { setPlatformRunning(r.running); setPlatformLast(r.last); })
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (!platformRunning) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const r = await api.platformStatus();
-        if (!r.running) {
-          setPlatformRunning(false);
-          setPlatformLast(r.last);
-          if (r.last?.error) {
-            toast.error(`平台状态同步失败：${r.last.error}`);
-          } else if (r.last) {
-            toast.success(`同步完成：平台 ${r.last.platform_total ?? 0} 条，匹配 ${r.last.matched ?? 0} 案，状态变更 ${r.last.status_changed ?? 0} 案`);
-          }
-          load();
-        }
-      } catch { /* 忽略轮询错误 */ }
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [platformRunning, load]);
-
-  const refreshPlatform = async () => {
-    try {
-      await api.refreshPlatformStatus();
-      toast.success('已开始同步平台「我的立案」状态，约需 30 秒');
-      setPlatformRunning(true);
-    } catch (e) {
-      toast.error(`启动失败：${(e as Error).message}`);
-    }
-  };
 
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
   const allChecked = data.items.length > 0 && data.items.every((r) => selected.has(r.id));
@@ -122,11 +82,6 @@ export default function Cases() {
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">案件管理</h1>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={refreshPlatform} disabled={platformRunning}
-                  title="登录人民法院在线服务平台，抓取「我的立案」最新状态并回写（后台每天 08:17 也会自动同步一次）">
-            <CloudDownload className={`mr-1.5 h-3.5 w-3.5 ${platformRunning ? 'animate-pulse' : ''}`} />
-            {platformRunning ? '同步平台状态中…' : '同步平台状态'}
-          </Button>
           <Button variant="outline" size="sm" onClick={load} disabled={loading}>
             <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新
           </Button>
@@ -152,12 +107,6 @@ export default function Cases() {
             {CASE_STATUS.map((s) => <SelectItem key={s.value} value={String(s.value)}>{s.label}</SelectItem>)}
           </SelectContent>
         </Select>
-        {platformLast && !platformRunning && (
-          <span className="text-xs text-muted-foreground">
-            平台同步：{platformLast.finished_at?.slice(5, 16)}
-            {platformLast.error ? ` 失败` : ` 匹配 ${platformLast.matched ?? 0} 案`}
-          </span>
-        )}
         {selected.size > 0 && (
           <span className="text-sm text-muted-foreground">
             已选 {selected.size} 项（其中待立案 {selectedPending.length} 项）

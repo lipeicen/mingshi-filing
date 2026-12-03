@@ -1766,6 +1766,14 @@ PLATFORM_ZT_STATUS = {
 }
 platform_refresh: dict = {'running': False, 'last': None}
 platform_lock = threading.Lock()
+PLATFORM_LAST_FILE = BASE_DIR / 'platform_status_last.json'
+
+# 服务重启后恢复最近一次同步结果（含平台原始列表）
+if PLATFORM_LAST_FILE.exists():
+    try:
+        platform_refresh['last'] = json.loads(PLATFORM_LAST_FILE.read_text(encoding='utf-8'))
+    except Exception:
+        pass
 
 
 def _norm_name(s: str) -> str:
@@ -1822,12 +1830,14 @@ def _launch_platform_sync(acc: dict):
         rc = proc.wait()
         logf.close()
         summary = None
+        items = []
         try:
             if rc == 0 and out_path.exists():
                 result = json.loads(out_path.read_text(encoding='utf-8'))
                 if result.get('ok'):
                     summary = apply_platform_status(result)
                     summary['fetched_at'] = result.get('fetched_at')
+                    items = result.get('items') or []
                 else:
                     summary = {'error': result.get('error', '抓取失败')}
             else:
@@ -1840,8 +1850,14 @@ def _launch_platform_sync(acc: dict):
             platform_refresh['last'] = {
                 'finished_at': datetime.now().isoformat(timespec='seconds'),
                 'court_account': mask_account(acc['username']),
+                'items': items,
                 **(summary or {}),
             }
+            try:
+                PLATFORM_LAST_FILE.write_text(
+                    json.dumps(platform_refresh['last'], ensure_ascii=False), encoding='utf-8')
+            except Exception:
+                pass
 
     threading.Thread(target=watch, daemon=True).start()
 
