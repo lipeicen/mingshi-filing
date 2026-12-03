@@ -1539,7 +1539,7 @@ def start_run(body: RunRequest, admin: dict = Depends(current_admin)):
     logf = open(log_path, 'w', encoding='utf-8')
     proc = subprocess.Popen(
         [sys.executable, '-u', 'test_filing_flow.py', '--from-db',
-         '--db-case-nos', ','.join(case_nos), '--visual'],
+         '--db-case-nos', ','.join(case_nos), '--db-limit', str(len(case_nos)), '--visual'],
         cwd=str(TOOL_DIR), stdout=logf, stderr=subprocess.STDOUT, env=env)
     meta = {'id': run_id, 'case_nos': case_nos, 'pid': proc.pid,
             'started_at': datetime.now().isoformat(timespec='seconds'),
