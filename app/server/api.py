@@ -1497,9 +1497,14 @@ async def import_cases(file: UploadFile = File(...), dry: bool = False):
     out = (proc.stdout or '') + (proc.stderr or '')
     imported = re.findall(r'\[新增\] (\S+) -> cases\.id=(\d+)', out)
     updated = re.findall(r'\[更新\] (\S+)', out)
-    return {'ok': proc.returncode == 0, 'saved_as': saved.name,
-            'imported': [{'case_no': n, 'id': int(i)} for n, i in imported],
-            'updated': updated, 'log': out[-3000:]}
+    result = {'ok': proc.returncode == 0, 'saved_as': saved.name,
+              'imported': [{'case_no': n, 'id': int(i)} for n, i in imported],
+              'updated': updated, 'log': out[-3000:]}
+    if proc.returncode != 0:
+        # 失败原因必须透出到页面：取入库程序输出的最后几行作为错误展示
+        tail = [l for l in out.strip().splitlines() if l.strip()][-8:]
+        result['errors'] = ['入库程序执行失败（import_cases_to_db.py），关键输出如下：'] + tail
+    return result
 
 
 # ---------------- 立案执行 ----------------
