@@ -1005,24 +1005,37 @@ def make_preserve_template() -> bytes:
         c.fill = required_fill if req else header_fill
         c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
         ws.column_dimensions[get_column_letter(idx)].width = max(10, min(24, len(headers[idx - 1]) * 2 + 2))
-    # 示例1：主行（完整案件）
-    ws.append([
-        '保全2026001', '借款合同纠纷', '诉讼保全', '借款合同纠纷',
-        '上海市静安区人民法院', '1000000', '北京市朝阳区XX路1号', '张三', '13800138000', '',
-        '自然人', '张三', '110101199001011234', '男', '13800138000', '北京市朝阳区XX小区', '', '', '', '', '',
-        '010-12345678', 'zhangsan@example.com', '1990-01-01', '36', '汉族', '北京市朝阳区',
-        '自然人', '李四', '110101199002022345', '男', '', '13900139000', '北京市海淀区', '', '北京市海淀区', '',
-        '', '', '',
-        '存款', '李四', '中国工商银行', '6222021234567890123', '1000000', 'CNY', '1000000', '北京', '北京',
-        '', '', '', '', '', '', '', '', '', '', '', '',
-        '提供保证人', '100000', '王五', '保证人信用担保', '', '',
-        '律师', '赵六', '110101198001011111', '13600136000', '11101201901012345', '北京大成律师事务所',
-    ])
+    # 示例1：主行（完整案件）——按列键构建，避免手写字面量错位
+    key_idx = {k: i for i, (k, _, _) in enumerate(PRESERVE_TEMPLATE_COLUMNS)}
+    main = [''] * len(PRESERVE_TEMPLATE_COLUMNS)
+    for k, v in {
+        'case_no': '保全2026001', 'case_name': '借款合同纠纷', 'preserve_type': '诉讼保全',
+        'case_reason': '借款合同纠纷', 'court_name': '上海市静安区人民法院', 'preserve_amount': '1000000',
+        'delivery_address': '北京市朝阳区XX路1号', 'contact_name': '张三', 'contact_phone': '13800138000',
+        'applicant_type': '自然人', 'applicant_name': '张三', 'applicant_cert_no': '110101199001011234',
+        'applicant_gender': '男', 'applicant_phone': '13800138000', 'applicant_address': '北京市朝阳区XX小区',
+        'applicant_tel': '010-12345678', 'applicant_email': 'zhangsan@example.com',
+        'applicant_birth': '1990-01-01', 'applicant_age': '36', 'applicant_nation': '汉族',
+        'applicant_household_address': '北京市朝阳区',
+        'respondent_type': '自然人', 'respondent_name': '李四', 'respondent_id': '110101199002022345',
+        'respondent_gender': '男', 'respondent_phone': '13900139000', 'respondent_address': '北京市海淀区',
+        'respondent_residence': '北京市海淀区',
+        'property_type': '存款', 'property_owner': '李四', 'bank_name': '中国工商银行',
+        'bank_account': '6222021234567890123', 'amount': '1000000', 'currency': 'CNY',
+        'property_value': '1000000', 'property_province': '北京', 'property_city': '北京',
+        'guarantee_type': '提供保证人', 'guarantee_value': '100000', 'guarantor_name': '王五',
+        'guarantee_object': '保证人信用担保',
+        'agent_type': '律师', 'agent_name': '赵六', 'agent_cert_no': '110101198001011111',
+        'agent_phone': '13600136000', 'agent_license_no': '11101201901012345',
+        'agent_law_firm': '北京大成律师事务所',
+    }.items():
+        main[key_idx[k]] = v
+    ws.append(main)
     # 示例2：从行（为上一案件追加一条财产线索，只填财产列）
     sub = [''] * len(PRESERVE_TEMPLATE_COLUMNS)
-    key_idx = {k: i for i, (k, _, _) in enumerate(PRESERVE_TEMPLATE_COLUMNS)}
     sub[key_idx['property_type']] = '房产'
     sub[key_idx['property_owner']] = '李四'
+    sub[key_idx['property_province']] = '北京'
     sub[key_idx['property_location']] = '北京市海淀区XX小区3号楼'
     sub[key_idx['property_cert_no']] = '京房权证海字第12345号'
     sub[key_idx['property_value']] = '2000000'
