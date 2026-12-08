@@ -35,6 +35,13 @@ except ImportError:
 
 from config import settings
 
+# Windows 中文控制台（GBK）打印 ✓ 等特殊符号会 UnicodeEncodeError，强制 UTF-8 输出
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 SCHEMA_PATH = os.path.join(base_dir, 'db', 'schema.sql')
 DEFAULT_DATA = os.path.join(base_dir, 'test_data', 'test_cases_new.json')
 

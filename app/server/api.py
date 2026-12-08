@@ -1490,10 +1490,12 @@ async def import_cases(file: UploadFile = File(...), dry: bool = False):
     else:
         saved.write_bytes(raw)
 
+    import_env = dict(os.environ)
+    import_env['PYTHONIOENCODING'] = 'utf-8'   # 子进程在 GBK 控制台打印 ✓ 会崩，强制 UTF-8
     proc = subprocess.run(
         [sys.executable, 'import_cases_to_db.py', '--data-file', str(saved)],
         cwd=str(TOOL_DIR), capture_output=True, text=True, timeout=120,
-        encoding='utf-8', errors='replace')
+        encoding='utf-8', errors='replace', env=import_env)
     out = (proc.stdout or '') + (proc.stderr or '')
     imported = re.findall(r'\[新增\] (\S+) -> cases\.id=(\d+)', out)
     updated = re.findall(r'\[更新\] (\S+)', out)
