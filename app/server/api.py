@@ -53,6 +53,9 @@ def load_env(path: Path) -> dict:
     return env
 
 ENV = load_env(TOOL_DIR / '.env')
+# .env 必须写入进程环境：入库/立案/同步等子进程脚本只能继承 os.environ，
+# 否则子进程读不到 DB_PASSWORD 等配置（服务器全新环境必现导入失败）
+os.environ.update(ENV)
 
 DB_CONF = dict(
     host=ENV.get('DB_HOST', '127.0.0.1'),
