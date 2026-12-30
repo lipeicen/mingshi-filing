@@ -139,6 +139,23 @@ def current_admin(request: Request) -> dict:
     return row
 
 
+def is_super(admin: dict) -> bool:
+    """内置 admin 为超级管理员可见全部数据；其余管理员仅见自己创建的案件/材料/运行记录"""
+    return admin.get('username') == 'admin'
+
+
+def require_super(admin: dict):
+    if not is_super(admin):
+        raise HTTPException(403, '仅超级管理员（admin）可操作')
+
+
+def own_filter(admin: dict, col: str = 'created_by') -> tuple[str, list]:
+    """非超管的归属过滤条件片段：返回 (' AND col=%s', [username]) 或 ('', [])"""
+    if is_super(admin):
+        return '', []
+    return f' AND {col}=%s', [admin['username']]
+
+
 class LoginBody(BaseModel):
     username: str
     password: str
@@ -213,13 +230,24 @@ DOC_INDEX_PATH = TOOL_DIR / 'documents' / 'uploads' / '_index.json'
 
 
 def load_doc_index() -> dict:
-    """材料文件名 → 类别 索引（批量上传时由用户指定）"""
+    """材料文件名 → 类别/归属 索引（批量上传时由用户指定）。
+    兼容两种格式：旧格式 name→类别字符串；新格式 name→{'category':…, 'owner':…}"""
     try:
         if DOC_INDEX_PATH.exists():
             return json.loads(DOC_INDEX_PATH.read_text(encoding='utf-8'))
     except Exception:
         pass
     return {}
+
+
+def doc_cat(idx: dict, name: str) -> str:
+    v = idx.get(name)
+    return (v.get('category') or '') if isinstance(v, dict) else (v or '')
+
+
+def doc_owner(idx: dict, name: str) -> str:
+    v = idx.get(name)
+    return (v.get('owner') or '') if isinstance(v, dict) else ''
 
 
 def save_doc_index(idx: dict):
@@ -292,7 +320,7 @@ def parse_xlsx_cases(raw: bytes):
             rel = resolve_doc_path(n)
             if rel:
                 # 类别优先取上传时用户指定的索引，其次按文件名推断
-                docs.append({'name': os.path.splitext(n)[0], 'type': doc_index.get(n) or doc_type_of(n), 'path': rel})
+                docs.append({'name': os.path.splitext(n)[0], 'type': doc_cat(doc_index, n) or doc_type_of(n), 'path': rel})
             else:
                 missing.append(n)
         if not doc_names:
@@ -440,7 +468,8 @@ def login(body: LoginBody):
         save_sessions()
     return {'ok': True, 'token': token,
             'admin': {'id': row['id'], 'username': row['username'], 'display_name': row['display_name'],
-                      'bound_court_user_id': row['bound_court_user_id']}}
+                      'bound_court_user_id': row['bound_court_user_id'],
+                      'is_super': row['username'] == 'admin'}}
 
 
 @app.post('/api/auth/logout')
@@ -457,7 +486,86 @@ def logout(request: Request):
 def auth_me(admin: dict = Depends(current_admin)):
     return {'id': admin['id'], 'username': admin['username'], 'display_name': admin['display_name'],
             'bound_court_user_id': admin['bound_court_user_id'],
-            'bound_court_account': mask_account(admin['bound_court_username'] or '') or None}
+            'bound_court_account': mask_account(admin['bound_court_username'] or '') or None,
+            'is_super': is_super(admin)}
+
+
+# ---------------- 管理员账号管理（仅超级管理员） ----------------
+
+class AdminCreateBody(BaseModel):
+    username: str
+    password: str
+    display_name: str = ''
+
+
+class AdminResetBody(BaseModel):
+    password: str
+
+
+@app.get('/api/admin/users')
+def admin_users_list(admin: dict = Depends(current_admin)):
+    require_super(admin)
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('''SELECT a.id, a.username, a.display_name, a.is_active, a.created_at,
+                              a.bound_court_user_id, s.username AS bound_court_username
+                       FROM admin_users a LEFT JOIN system_users s ON s.id = a.bound_court_user_id
+                       ORDER BY a.id''')
+        rows = cur.fetchall()
+    for r in rows:
+        r['created_at'] = str(r['created_at'])
+        r['bound_court_account'] = mask_account(r.pop('bound_court_username') or '') or None
+        r['is_super'] = r['username'] == 'admin'
+    return {'items': rows}
+
+
+@app.post('/api/admin/users')
+def admin_users_create(body: AdminCreateBody, admin: dict = Depends(current_admin)):
+    require_super(admin)
+    uname = body.username.strip()
+    if not uname or len(body.password) < 6:
+        raise HTTPException(400, '用户名不能为空，密码至少 6 位')
+    if uname == 'admin':
+        raise HTTPException(400, 'admin 为内置账号，不能重复创建')
+    salt = secrets.token_hex(8)
+    try:
+        with db() as conn, conn.cursor() as cur:
+            cur.execute('INSERT INTO admin_users (username, password_hash, salt, display_name) VALUES (%s,%s,%s,%s)',
+                        (uname, hash_pw(body.password, salt), salt, body.display_name.strip()))
+            conn.commit()
+    except Exception as e:
+        if 'Duplicate' in str(e):
+            raise HTTPException(400, '用户名已存在')
+        raise
+    return {'ok': True}
+
+
+@app.put('/api/admin/users/{uid}/toggle')
+def admin_users_toggle(uid: int, admin: dict = Depends(current_admin)):
+    require_super(admin)
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('SELECT username, is_active FROM admin_users WHERE id=%s', (uid,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(404, '账号不存在')
+        if row['username'] == 'admin':
+            raise HTTPException(400, '内置 admin 账号不能停用')
+        cur.execute('UPDATE admin_users SET is_active=%s WHERE id=%s',
+                    (0 if row['is_active'] else 1, uid))
+        conn.commit()
+    return {'ok': True}
+
+
+@app.put('/api/admin/users/{uid}/password')
+def admin_users_reset(uid: int, body: AdminResetBody, admin: dict = Depends(current_admin)):
+    require_super(admin)
+    if len(body.password) < 6:
+        raise HTTPException(400, '密码至少 6 位')
+    salt = secrets.token_hex(8)
+    with db() as conn, conn.cursor() as cur:
+        cur.execute('UPDATE admin_users SET password_hash=%s, salt=%s WHERE id=%s',
+                    (hash_pw(body.password, salt), salt, uid))
+        conn.commit()
+    return {'ok': True}
 
 
 class PasswordChange(BaseModel):
@@ -579,27 +687,34 @@ def health():
 
 
 @app.get('/api/stats')
-def stats():
+def stats(admin: dict = Depends(current_admin)):
+    wc, args = own_filter(admin)          # cases 表直查
+    wc = wc.replace(' AND ', ' WHERE ', 1) if wc else ''
+    wj = wc.replace('created_by', 'c.created_by')  # 子表 join cases
     with db() as conn, conn.cursor() as cur:
-        cur.execute('SELECT status, COUNT(*) n FROM cases GROUP BY status')
+        cur.execute(f'SELECT status, COUNT(*) n FROM cases {wc} GROUP BY status', args)
         by_status = {STATUS_LABEL.get(r['status'], r['status']): r['n'] for r in cur.fetchall()}
-        cur.execute('SELECT COUNT(*) n FROM cases')
+        cur.execute(f'SELECT COUNT(*) n FROM cases {wc}', args)
         total = cur.fetchone()['n']
-        cur.execute('SELECT COUNT(*) n FROM agents')
+        cur.execute(f'SELECT COUNT(*) n FROM agents a JOIN cases c ON a.case_id=c.id {wj}', args)
         agents_n = cur.fetchone()['n']
-        cur.execute('SELECT COUNT(*) n FROM case_files')
+        cur.execute(f'SELECT COUNT(*) n FROM case_files f JOIN cases c ON f.case_id=c.id {wj}', args)
         files_n = cur.fetchone()['n']
-        cur.execute('SELECT COUNT(DISTINCT court_province) n FROM cases')
+        cur.execute(f'SELECT COUNT(DISTINCT court_province) n FROM cases {wc}', args)
         prov_n = cur.fetchone()['n']
-        cur.execute("SELECT COALESCE(NULLIF(court_province,''),'未填') p, COUNT(*) n FROM cases GROUP BY p ORDER BY n DESC LIMIT 12")
+        cur.execute(f"SELECT COALESCE(NULLIF(court_province,''),'未填') p, COUNT(*) n FROM cases {wc} GROUP BY p ORDER BY n DESC LIMIT 12", args)
         by_province = [{'province': r['p'], 'count': r['n']} for r in cur.fetchall()]
     return {'total': total, 'by_status': by_status, 'agents': agents_n,
             'files': files_n, 'provinces': prov_n, 'by_province': by_province}
 
 
 @app.get('/api/cases')
-def list_cases(status: int | None = None, q: str = '', page: int = 1, size: int = 20):
+def list_cases(status: int | None = None, q: str = '', page: int = 1, size: int = 20,
+               admin: dict = Depends(current_admin)):
     where, args = [], []
+    ow, oa = own_filter(admin)
+    if ow:
+        where.append(ow.strip().replace('AND ', '', 1)); args += oa
     if status is not None:
         where.append('status=%s')
         args.append(status)
@@ -633,8 +748,12 @@ PRESERVE_STATUS_LABEL = {0: '待提交', 1: '已提交'}
 
 
 @app.get('/api/preserve/cases')
-def list_preserve_cases(status: int | None = None, q: str = '', page: int = 1, size: int = 20):
+def list_preserve_cases(status: int | None = None, q: str = '', page: int = 1, size: int = 20,
+                        admin: dict = Depends(current_admin)):
     where, args = [], []
+    ow, oa = own_filter(admin)
+    if ow:
+        where.append(ow.strip().replace('AND ', '', 1)); args += oa
     if status is not None:
         where.append('status=%s')
         args.append(status)
@@ -661,12 +780,13 @@ def list_preserve_cases(status: int | None = None, q: str = '', page: int = 1, s
 
 
 @app.get('/api/preserve/cases/{case_id}')
-def preserve_case_detail(case_id: int):
+def preserve_case_detail(case_id: int, admin: dict = Depends(current_admin)):
+    ow, oa = own_filter(admin)
     with db() as conn, conn.cursor() as cur:
-        cur.execute('SELECT * FROM preserve_cases WHERE id=%s', (case_id,))
+        cur.execute(f'SELECT * FROM preserve_cases WHERE id=%s{ow}', (case_id, *oa))
         case = cur.fetchone()
         if not case:
-            raise HTTPException(404, '案件不存在')
+            raise HTTPException(404, '案件不存在或无权查看')
         cur.execute('SELECT * FROM preserve_property_clues WHERE case_id=%s', (case_id,))
         props = cur.fetchall()
         cur.execute('SELECT * FROM preserve_case_files WHERE case_id=%s', (case_id,))
@@ -924,7 +1044,7 @@ def _preserve_case_fields(rd: dict) -> dict:
         'mortgage_property_type': rd.get('guarantee_property_type', '') if gt == '设定抵押' else '',
         'guarantee_remark': rd.get('guarantee_remark', ''),
         'has_guarantee': 1,
-        'created_by': 'excel_import',
+        'created_by': rd.get('_owner') or 'excel_import',
     }
 
 
@@ -1100,7 +1220,8 @@ def download_preserve_template():
 
 
 @app.post('/api/preserve/import')
-async def import_preserve_cases(file: UploadFile = File(...), dry: bool = False):
+async def import_preserve_cases(file: UploadFile = File(...), dry: bool = False,
+                                admin: dict = Depends(current_admin)):
     """保全案件 Excel 批量导入。dry=1 只解析预览；正式导入按案件编号幂等（已存在则更新并替换财产/代理人）"""
     raw = await file.read()
     fname = fix_filename(file.filename or 'preserve.xlsx')
@@ -1109,6 +1230,8 @@ async def import_preserve_cases(file: UploadFile = File(...), dry: bool = False)
     cases, errors = parse_preserve_xlsx(raw)
     if not cases:
         return {'ok': False, 'errors': errors, 'cases': []}
+    for c in cases:
+        c['row']['_owner'] = admin['username']
 
     nos = [c['row']['case_no'] for c in cases]
     with db() as conn, conn.cursor() as cur:
@@ -1343,12 +1466,13 @@ def download_template():
 
 
 @app.get('/api/cases/{case_id}')
-def case_detail(case_id: int):
+def case_detail(case_id: int, admin: dict = Depends(current_admin)):
+    ow, oa = own_filter(admin)
     with db() as conn, conn.cursor() as cur:
-        cur.execute('SELECT * FROM cases WHERE id=%s', (case_id,))
+        cur.execute(f'SELECT * FROM cases WHERE id=%s{ow}', (case_id, *oa))
         case = cur.fetchone()
         if not case:
-            raise HTTPException(404, '案件不存在')
+            raise HTTPException(404, '案件不存在或无权查看')
         cur.execute('SELECT * FROM agents WHERE case_id=%s', (case_id,))
         agents = cur.fetchall()
         cur.execute('SELECT * FROM case_files WHERE case_id=%s', (case_id,))
@@ -1411,17 +1535,21 @@ def folder_template():
 
 
 @app.get('/api/files/list')
-def list_files():
-    """已上传材料列表（含用户指定的类别）"""
+def list_files(admin: dict = Depends(current_admin)):
+    """已上传材料列表（含用户指定的类别）；非超管只见自己上传的（早期无归属记录的对所有人可见）"""
     out_dir = TOOL_DIR / 'documents' / 'uploads'
     idx = load_doc_index()
+    sup = is_super(admin)
     items = []
     if out_dir.exists():
         for f in sorted(out_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
             if f.is_file() and f.name != '_index.json':
+                owner = doc_owner(idx, f.name)
+                if not sup and owner and owner != admin['username']:
+                    continue
                 items.append({'name': f.name, 'path': f'documents/uploads/{f.name}',
-                              'size': f.stat().st_size,
-                              'category': idx.get(f.name) or doc_type_of(f.name)})
+                              'size': f.stat().st_size, 'owner': owner,
+                              'category': doc_cat(idx, f.name) or doc_type_of(f.name)})
     return {'items': items, 'categories': DOC_CATEGORIES}
 
 
@@ -1438,7 +1566,8 @@ def delete_file(name: str):
 
 
 @app.post('/api/files/upload')
-async def upload_files(files: list[UploadFile] = File(...), categories: list[str] = Form(default=[])):
+async def upload_files(files: list[UploadFile] = File(...), categories: list[str] = Form(default=[]),
+                       admin: dict = Depends(current_admin)):
     """批量上传材料文件到 documents/uploads/，可随带与文件等长的类别列表，
     供 Excel/JSON 的材料列按文件名引用（类别优先取此处指定值）"""
     allowed = {'.pdf', '.png', '.jpg', '.jpeg'}
@@ -1467,7 +1596,7 @@ async def upload_files(files: list[UploadFile] = File(...), categories: list[str
             name = f'{stem}_{datetime.now():%H%M%S}{e2}'
             target = out_dir / name
         target.write_bytes(data)
-        idx[name] = category
+        idx[name] = {'category': category, 'owner': admin['username']}
         saved.append({'name': name, 'path': f'documents/uploads/{name}', 'size': len(data),
                       'category': category})
     save_doc_index(idx)
@@ -1475,7 +1604,8 @@ async def upload_files(files: list[UploadFile] = File(...), categories: list[str
 
 
 @app.post('/api/cases/import')
-async def import_cases(file: UploadFile = File(...), dry: bool = False):
+async def import_cases(file: UploadFile = File(...), dry: bool = False,
+                       admin: dict = Depends(current_admin)):
     raw = await file.read()
     fname = fix_filename(file.filename or 'cases.json')
     is_xlsx = fname.lower().endswith(('.xlsx', '.xls'))
@@ -1512,6 +1642,14 @@ async def import_cases(file: UploadFile = File(...), dry: bool = False):
     out = (proc.stdout or '') + (proc.stderr or '')
     imported = re.findall(r'\[新增\] (\S+) -> cases\.id=(\d+)', out)
     updated = re.findall(r'\[更新\] (\S+)', out)
+    if proc.returncode == 0:
+        # 导入成功：把案件归属到当前操作人
+        nos = [n for n, _ in imported] + updated
+        if nos:
+            with db() as conn, conn.cursor() as cur:
+                cur.execute(f"UPDATE cases SET created_by=%s WHERE case_no IN ({','.join(['%s'] * len(nos))})",
+                            [admin['username']] + nos)
+                conn.commit()
     result = {'ok': proc.returncode == 0, 'saved_as': saved.name,
               'imported': [{'case_no': n, 'id': int(i)} for n, i in imported],
               'updated': updated, 'log': out[-3000:]}
@@ -1541,10 +1679,12 @@ def start_run(body: RunRequest, admin: dict = Depends(current_admin)):
         raise HTTPException(400, '绑定的法院账号已停用，请重新绑定')
     with db() as conn, conn.cursor() as cur:
         qmarks = ','.join(['%s'] * len(body.case_ids))
-        cur.execute(f'SELECT id, case_no FROM cases WHERE id IN ({qmarks})', body.case_ids)
+        ow, oa = own_filter(admin)
+        cur.execute(f'SELECT id, case_no FROM cases WHERE id IN ({qmarks}){ow}',
+                    body.case_ids + oa)
         found = cur.fetchall()
     if not found:
-        raise HTTPException(400, '未找到所选案件')
+        raise HTTPException(400, '未找到所选案件（或无权操作他人案件）')
     case_nos = [r['case_no'] for r in found]
 
     with runs_lock:
@@ -1615,9 +1755,11 @@ def sync_case_status_from_report(log_path: Path):
 
 
 @app.get('/api/filing/runs')
-def list_runs():
+def list_runs(admin: dict = Depends(current_admin)):
     with runs_lock:
         items = sorted(runs.values(), key=lambda r: r['id'], reverse=True)
+    if not is_super(admin):
+        items = [r for r in items if r.get('admin') == admin['username']]
     # 注意不能 pop 原 dict（会顺手把内存里的 pid 删掉导致取消任务失败），返回拷贝
     return {'items': [{k: v for k, v in r.items() if k != 'pid'} for r in items[:50]]}
 
@@ -1730,10 +1872,12 @@ def start_preserve_run(body: RunRequest, admin: dict = Depends(current_admin)):
         raise HTTPException(400, '绑定的法院账号已停用，请重新绑定')
     with db() as conn, conn.cursor() as cur:
         qmarks = ','.join(['%s'] * len(body.case_ids))
-        cur.execute(f'SELECT id, case_no FROM preserve_cases WHERE id IN ({qmarks})', body.case_ids)
+        ow, oa = own_filter(admin)
+        cur.execute(f'SELECT id, case_no FROM preserve_cases WHERE id IN ({qmarks}){ow}',
+                    body.case_ids + oa)
         found = cur.fetchall()
     if not found:
-        raise HTTPException(400, '未找到所选保全案件')
+        raise HTTPException(400, '未找到所选保全案件（或无权操作他人案件）')
     case_nos = [r['case_no'] for r in found]
 
     with runs_lock:

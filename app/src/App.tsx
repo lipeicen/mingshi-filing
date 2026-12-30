@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { LayoutDashboard, Files, UploadCloud, PlayCircle, Scale, KeyRound, LogOut, ShieldCheck, DatabaseZap, Radar } from 'lucide-react';
+import { LayoutDashboard, Files, UploadCloud, PlayCircle, Scale, KeyRound, LogOut, ShieldCheck, DatabaseZap, Radar, Users } from 'lucide-react';
 import { Toaster } from '@/components/ui/sonner';
 import { api, type AdminInfo } from '@/lib/api';
 import Dashboard from './pages/Dashboard';
@@ -12,6 +12,7 @@ import Accounts from './pages/Accounts';
 import Preserve from './pages/Preserve';
 import Sync from './pages/Sync';
 import PlatformStatus from './pages/PlatformStatus';
+import Admins from './pages/Admins';
 
 const NAV = [
   { to: '/', label: '概览', icon: LayoutDashboard, end: true },
@@ -22,6 +23,7 @@ const NAV = [
   { to: '/platform-status', label: '平台立案状态', icon: Radar },
   { to: '/sync', label: '数据同步', icon: DatabaseZap },
   { to: '/accounts', label: '账号管理', icon: KeyRound },
+  { to: '/admins', label: '管理员', icon: Users, superOnly: true },
 ];
 
 function Shell() {
@@ -48,7 +50,7 @@ function Shell() {
           </div>
         </div>
         <nav className="mt-2 flex flex-col gap-1 px-3">
-          {NAV.map(({ to, label, icon: Icon, end }) => (
+          {NAV.filter((n) => !n.superOnly || me?.is_super).map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
@@ -100,6 +102,7 @@ function Shell() {
           <Route path="/platform-status" element={<PlatformStatus />} />
           <Route path="/sync" element={<Sync />} />
           <Route path="/accounts" element={<Accounts />} />
+          <Route path="/admins" element={<Admins />} />
         </Routes>
       </main>
       <Toaster richColors position="top-right" />

@@ -214,6 +214,18 @@ export interface AdminInfo {
   display_name: string;
   bound_court_user_id: number | null;
   bound_court_account?: string | null;
+  is_super?: boolean;
+}
+
+export interface AdminUser {
+  id: number;
+  username: string;
+  display_name: string;
+  is_active: number;
+  is_super?: boolean;
+  created_at: string;
+  bound_court_user_id: number | null;
+  bound_court_account?: string | null;
 }
 
 export interface CourtAccount {
@@ -351,6 +363,21 @@ export const api = {
     }),
   logout: () => req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   me: () => req<AdminInfo>('/auth/me'),
+  // 管理员账号管理（仅超管）
+  adminUsers: () => req<{ items: AdminUser[] }>('/admin/users'),
+  adminCreate: (username: string, password: string, display_name: string) =>
+    req<{ ok: boolean }>('/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, display_name }),
+    }),
+  adminToggle: (id: number) => req<{ ok: boolean }>(`/admin/users/${id}/toggle`, { method: 'PUT' }),
+  adminResetPassword: (id: number, password: string) =>
+    req<{ ok: boolean }>(`/admin/users/${id}/password`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    }),
   changePassword: (old_password: string, new_password: string) =>
     req<{ ok: boolean }>('/auth/password', {
       method: 'POST',
